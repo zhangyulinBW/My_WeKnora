@@ -8,6 +8,9 @@ package aichat
 //     （project_approval.go）；这里只校验模型明确输出的内容。
 //   - 工作产出（deliverables）不出现在模型输出结构中，后端始终保留基线数组，
 //     因此无产出相关校验。
+//
+// 行身份、日期等字段使用 flexibleString 等容错类型（见 project_approval_types.go），
+// 比较前统一转为字符串，兼容前端多种编码。
 
 import (
 	"fmt"
@@ -63,7 +66,7 @@ func validateProjectApprovalModelForm(form *projectApprovalModelForm, task *proj
 	var issues []string
 	prefix := fmt.Sprintf("drafts[%d].form", idx)
 
-	if form.ActualStart != nil && *form.ActualStart != "" && !projectDatePattern.MatchString(strings.TrimSpace(*form.ActualStart)) {
+	if form.ActualStart != nil && *form.ActualStart != "" && !projectDatePattern.MatchString(strings.TrimSpace(string(*form.ActualStart))) {
 		issues = append(issues, fmt.Sprintf("%s.actualStart：%q 不是 YYYY-MM-DD 日期", prefix, *form.ActualStart))
 	}
 	if form.PercentComplete != nil && (*form.PercentComplete < 0 || *form.PercentComplete > 100) {
@@ -96,17 +99,18 @@ func validateProjectTaskRows(rows []ProjectTaskRow, cfgTasks []ProjectTaskConfig
 	var issues []string
 	counts := make(map[string]int, len(rows))
 	for i, row := range rows {
-		if !containsProjectTaskID(cfgTasks, row.ID) {
-			issues = append(issues, fmt.Sprintf("%s.tasks[%d].id：%q 不是本任务配置中的真实任务 ID", prefix, i, row.ID))
+		id := string(row.ID)
+		if !containsProjectTaskID(cfgTasks, id) {
+			issues = append(issues, fmt.Sprintf("%s.tasks[%d].id：%q 不是本任务配置中的真实任务 ID", prefix, i, id))
 			continue
 		}
-		counts[row.ID]++
-		if counts[row.ID] > 1 {
-			issues = append(issues, fmt.Sprintf("%s.tasks[%d]：任务 ID %q 重复出现", prefix, i, row.ID))
+		counts[id]++
+		if counts[id] > 1 {
+			issues = append(issues, fmt.Sprintf("%s.tasks[%d]：任务 ID %q 重复出现", prefix, i, id))
 		}
 	}
 	for _, cfg := range cfgTasks {
-		if counts[cfg.ID] != 1 {
+		if counts[string(cfg.ID)] != 1 {
 			issues = append(issues, fmt.Sprintf("%s.tasks：配置任务 %q 缺失（工作任务必须完整保留，不得增删）", prefix, cfg.ID))
 		}
 	}
@@ -137,14 +141,15 @@ func validateProjectRecordRows(rows []ProjectRecordRow, baselineIDs map[string]s
 			if row.OwnerIdentityID == "" {
 				issues = append(issues, fmt.Sprintf("%s：新增行缺少 ownerIdentityId（当前回报人）", p))
 			}
-		} else if _, ok := baselineIDs[row.ID]; !ok {
+		} else if _, ok := baselineIDs[string(row.ID)]; !ok {
 			issues = append(issues, fmt.Sprintf("%s：记录 ID %q 不在本笔输入基线中（未知关系）", p, row.ID))
 		}
 		if row.ClientID != "" {
-			if prev, dup := seenClient[row.ClientID]; dup {
-				issues = append(issues, fmt.Sprintf("%s：clientId %q 与 records[%d] 重复", p, row.ClientID, prev))
+			cid := string(row.ClientID)
+			if prev, dup := seenClient[cid]; dup {
+				issues = append(issues, fmt.Sprintf("%s：clientId %q 与 records[%d] 重复", p, cid, prev))
 			} else {
-				seenClient[row.ClientID] = i
+				seenClient[cid] = i
 			}
 		}
 		switch row.Action {
@@ -185,19 +190,20 @@ func validateProjectCommentRows(rows []ProjectCommentRow, baselineIDs map[string
 			if row.OwnerIdentityID == "" {
 				issues = append(issues, fmt.Sprintf("%s：新增行缺少 ownerIdentityId（当前回报人）", p))
 			}
-		} else if _, ok := baselineIDs[row.ID]; !ok {
+		} else if _, ok := baselineIDs[string(row.ID)]; !ok {
 			issues = append(issues, fmt.Sprintf("%s：说明 ID %q 不在本笔输入基线中（未知关系）", p, row.ID))
 		}
 		if row.ClientID != "" {
-			if prev, dup := seenClient[row.ClientID]; dup {
-				issues = append(issues, fmt.Sprintf("%s：clientId %q 与 comments[%d] 重复", p, row.ClientID, prev))
+			cid := string(row.ClientID)
+			if prev, dup := seenClient[cid]; dup {
+				issues = append(issues, fmt.Sprintf("%s：clientId %q 与 comments[%d] 重复", p, cid, prev))
 			} else {
-				seenClient[row.ClientID] = i
+				seenClient[cid] = i
 			}
 		}
 		switch row.Action {
 		case "add", "update":
-			if row.Date == "" || !projectDatePattern.MatchString(row.Date) {
+			if row.Date == "" || !projectDatePattern.MatchString(string(row.Date)) {
 				issues = append(issues, fmt.Sprintf("%s：新增/修改行的日期必填且为 YYYY-MM-DD", p))
 			}
 			if strings.TrimSpace(row.Text) == "" {
@@ -216,7 +222,7 @@ func baselineRecordIDs(form *ProjectApprovalForm) map[string]struct{} {
 	}
 	for _, row := range form.Records {
 		if row.ID != "" {
-			ids[row.ID] = struct{}{}
+			ids[string(row.ID)] = struct{}{}
 		}
 	}
 	return ids
@@ -230,7 +236,7 @@ func baselineCommentIDs(form *ProjectApprovalForm) map[string]struct{} {
 	}
 	for _, row := range form.Comments {
 		if row.ID != "" {
-			ids[row.ID] = struct{}{}
+			ids[string(row.ID)] = struct{}{}
 		}
 	}
 	return ids
@@ -239,7 +245,7 @@ func baselineCommentIDs(form *ProjectApprovalForm) map[string]struct{} {
 // containsProjectTaskID 报告任务 ID 是否属于本笔配置的工作任务定义。
 func containsProjectTaskID(tasks []ProjectTaskConfigEntry, taskID string) bool {
 	for i := range tasks {
-		if tasks[i].ID == taskID {
+		if string(tasks[i].ID) == taskID {
 			return true
 		}
 	}

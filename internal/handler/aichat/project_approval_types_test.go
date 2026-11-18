@@ -77,7 +77,7 @@ func TestMergeProjectApprovalFormPreserveWhenOmitted(t *testing.T) {
 		"comments": [{"id": "C1", "clientId": "cc1", "ownerIdentityId": "R1", "action": "update", "date": "2026-11-12", "text": "说明"}]
 	}`)
 	// 只明确输出 percentComplete，其余区块全部省略。
-	pc := 60
+	pc := flexibleInt(60)
 	out := mergeProjectApprovalForm(&projectApprovalModelForm{PercentComplete: &pc}, baseline)
 	if out.Operation != "complete" {
 		t.Fatalf("operation = %q, want 沿用输入值 complete", out.Operation)
@@ -104,7 +104,7 @@ func TestMergeProjectApprovalFormApplyWhenMentioned(t *testing.T) {
 		"checkedTaskIds": ["T1"],
 		"tasks": [{"id": "T1", "label": "任务一", "percentComplete": 40}]
 	}`)
-	zero := 0
+	zero := flexibleInt(0)
 	out := mergeProjectApprovalForm(&projectApprovalModelForm{
 		PercentComplete: &zero,
 		CheckedTaskIDs:  []string{},
@@ -157,7 +157,7 @@ func TestValidateProjectApprovalDrafts(t *testing.T) {
 	if tasks.empty() {
 		t.Fatalf("task set should have A1/R1")
 	}
-	pc := 150
+	pc := flexibleInt(150)
 	bad := []projectApprovalModelDraft{
 		{ActivityID: "A1", ReporterIdentityID: "R9", Form: &projectApprovalModelForm{}},                     // 未知绑定
 		{ActivityID: "A1", ReporterIdentityID: "R1", Form: &projectApprovalModelForm{PercentComplete: &pc}}, // 完成度越界
@@ -264,5 +264,61 @@ func TestParseProjectTaskIndex(t *testing.T) {
 	}
 	if _, err := parseProjectTaskIndex(json.RawMessage(`{"activityId": "A1"}`)); err == nil {
 		t.Fatalf("非数组应报错")
+	}
+}
+
+// TestFlexibleParsingRealShapes 验证真实前端编码的容错解析：配置任务 id 为
+// Aras 对象引用、完成度/工时为字符串数字、说明行携带 properties。
+func TestFlexibleParsingRealShapes(t *testing.T) {
+	data := mustProjectData(t, `{
+		"masterItem": [{"act_id": "A1"}],
+		"approvalConfig": [{
+			"activityId": "A1",
+			"reporterIdentityId": "R1",
+			"assignmentId": null,
+			"tasks": [
+				{"id": {"#text": "T1", "@aras.type": "Activity2 Task", "@aras.keyed_name": "T1"}, "is_required": "1"},
+				{"id": "T2"}
+			],
+			"currentForm": {
+				"operation": "report",
+				"actualStart": "2024-05-25",
+				"percentComplete": "80",
+				"checkedTaskIds": ["T1"],
+				"tasks": [{"id": {"#text": "T1"}, "label": "任务", "percentComplete": "60", "dueDate": "2025-12-12", "properties": {"comments": null}}],
+				"records": [{"id": "REC1", "clientId": "REC1", "ownerIdentityId": "R1", "dateFrom": "2025-03-02", "dateTo": "2025-10-19", "hours": "34", "properties": {"notes": "x"}}],
+				"deliverables": [],
+				"comments": [{"id": "C1", "clientId": "C1", "ownerIdentityId": "R1", "date": "2025-11-14", "text": "y", "properties": {}}]
+			}
+		}],
+		"approvalItem": [],
+		"approvalDrafts": []
+	}`)
+	tasks := buildProjectTaskSet(data)
+	if tasks.empty() {
+		t.Fatalf("task set should have A1/R1")
+	}
+	task := tasks.lookup("A1", "R1")
+	if task == nil || task.cfg == nil {
+		t.Fatalf("A1/R1 context missing")
+	}
+	if len(task.cfg.Tasks) != 2 || string(task.cfg.Tasks[0].ID) != "T1" || string(task.cfg.Tasks[1].ID) != "T2" {
+		t.Fatalf("config task ids = %+v, want T1（对象引用）/T2（字符串）", task.cfg.Tasks)
+	}
+	form := task.cfg.CurrentForm
+	if form == nil {
+		t.Fatalf("currentForm missing")
+	}
+	if form.PercentComplete == nil || *form.PercentComplete != 80 {
+		t.Fatalf("percentComplete = %v, want 80（字符串数字容错）", form.PercentComplete)
+	}
+	if len(form.Tasks) != 1 || string(form.Tasks[0].ID) != "T1" || form.Tasks[0].PercentComplete == nil || *form.Tasks[0].PercentComplete != 60 {
+		t.Fatalf("form tasks = %+v, want T1/60（对象引用与字符串数字容错）", form.Tasks)
+	}
+	if len(form.Records) != 1 || form.Records[0].Hours != 34 {
+		t.Fatalf("records hours = %+v, want 34（字符串数字容错）", form.Records)
+	}
+	if len(form.Comments) != 1 || len(form.Comments[0].Properties) != 0 {
+		t.Fatalf("comments = %+v, want 1 行且 properties 保留", form.Comments)
 	}
 }

@@ -5,10 +5,18 @@ package aichat
 // 按活动 + 回报人匹配配置与草案的解析助手。
 // masterItem/approvalItem 等原始记录保持 RawMessage 原样透传给模型（含
 // @aras.* 属性与空值，不做摘要）；仅参与绑定与校验的 approvalConfig /
-// approvalDrafts 使用强类型。字段语义见项目签审协议文档（文档 2 §3、文档 3）。
+// approvalDrafts 使用强类型。
+//
+// 前端实际数据里同一字段存在多种编码（Aras 对象引用 {"#text": ...} 与纯
+// 字符串/数字并存），因此 ID、日期、数值字段统一使用 flexibleString /
+// flexibleInt / flexibleFloat 容错解析，不限定单一格式。
+// 字段语义见项目签审协议文档（文档 2 §3、文档 3）。
 
 import (
 	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
 )
 
 // PageTypeProjectApproval 是项目签审页面的 page.pageType 标识。
@@ -28,6 +36,100 @@ const AIErrorCodeProjectApprovalDraft = "PROJECT_APPROVAL_DRAFT_ERROR"
 
 // AIErrorCodeProjectApprovalTask 是项目任务筛选失败的错误类别标识。
 const AIErrorCodeProjectApprovalTask = "PROJECT_APPROVAL_TASK_ERROR"
+
+// flexibleString 兼容三种编码的字符串：JSON 字符串、JSON 数字、Aras 对象
+// 引用（优先 "#text"，其次 "@aras.id"）。null 或空解析为空字符串。
+// 序列化时始终输出字符串。
+type flexibleString string
+
+// UnmarshalJSON 实现容错解析：依次尝试字符串、数字、对象引用。
+func (f *flexibleString) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "null" || trimmed == `""` {
+		*f = ""
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		*f = flexibleString(s)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(data, &n); err == nil {
+		*f = flexibleString(n.String())
+		return nil
+	}
+	var ref struct {
+		Text string `json:"#text"`
+		ID   string `json:"@aras.id"`
+	}
+	if err := json.Unmarshal(data, &ref); err == nil {
+		if ref.Text != "" {
+			*f = flexibleString(ref.Text)
+		} else {
+			*f = flexibleString(ref.ID)
+		}
+		return nil
+	}
+	return fmt.Errorf("flexibleString: unsupported value %s", trimmed)
+}
+
+// flexibleInt 兼容整数、浮点数与数字字符串（如 "60"）三种编码的整数；
+// null/空解析为 0。序列化时始终输出数字。
+type flexibleInt int
+
+// UnmarshalJSON 实现容错解析：依次尝试整数、浮点数、数字字符串。
+func (f *flexibleInt) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "null" || trimmed == `""` {
+		*f = 0
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(data, &n); err == nil {
+		*f = flexibleInt(n)
+		return nil
+	}
+	var fl float64
+	if err := json.Unmarshal(data, &fl); err == nil {
+		*f = flexibleInt(fl)
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		if v, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+			*f = flexibleInt(v)
+			return nil
+		}
+	}
+	return fmt.Errorf("flexibleInt: unsupported value %s", trimmed)
+}
+
+// flexibleFloat 兼容数字与数字字符串（如 "8.5"）两种编码的数值；
+// null/空解析为 0。序列化时始终输出数字。
+type flexibleFloat float64
+
+// UnmarshalJSON 实现容错解析：依次尝试数字、数字字符串。
+func (f *flexibleFloat) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "null" || trimmed == `""` {
+		*f = 0
+		return nil
+	}
+	var n float64
+	if err := json.Unmarshal(data, &n); err == nil {
+		*f = flexibleFloat(n)
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		if v, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+			*f = flexibleFloat(v)
+			return nil
+		}
+	}
+	return fmt.Errorf("flexibleFloat: unsupported value %s", trimmed)
+}
 
 // ProjectApprovalData 是 projectApproval 页 itemData 载荷的四数组结构。
 // masterItem 是用户明确添加的项目任务卡片；approvalConfig 每笔回报身份一份
@@ -58,9 +160,9 @@ func parseProjectApprovalData(raw json.RawMessage) (*ProjectApprovalData, error)
 // 时为 null。FieldProfiles/DeliverableRule/DeliverableItems 保留原始对象给模型
 // 阅读（标签、类型、排序、物件元数据），代码只解析校验所需字段。
 type ProjectApprovalConfigEntry struct {
-	ActivityID         string                   `json:"activityId"`
-	ReporterIdentityID string                   `json:"reporterIdentityId"`
-	AssignmentID       *string                  `json:"assignmentId"`
+	ActivityID         flexibleString           `json:"activityId"`
+	ReporterIdentityID flexibleString           `json:"reporterIdentityId"`
+	AssignmentID       *flexibleString          `json:"assignmentId"`
 	ReporterName       string                   `json:"reporterName"`
 	Tasks              []ProjectTaskConfigEntry `json:"tasks"`
 	FieldProfiles      json.RawMessage          `json:"fieldProfiles"`
@@ -70,10 +172,12 @@ type ProjectApprovalConfigEntry struct {
 	CurrentForm        *ProjectApprovalForm     `json:"currentForm"`
 }
 
-// ProjectTaskConfigEntry 是配置中的一条工作任务定义。is_required 等必选规则
-// 保留原值（模型侧读取 itemData 原文），此结构只取校验所需字段。
+// ProjectTaskConfigEntry 是配置中的一条工作任务定义。前端可能传原始 Aras
+// 对象（id 为 {"#text": ...} 引用）或已拍平的字符串，id 用 flexibleString
+// 容错；is_required 等必选规则保留原值（模型侧读取 itemData 原文），此结构
+// 只取校验所需字段。
 type ProjectTaskConfigEntry struct {
-	ID         string          `json:"id"`
+	ID         flexibleString  `json:"id"`
 	IsRequired json.RawMessage `json:"is_required"`
 }
 
@@ -97,8 +201,8 @@ type ProjectTablePolicy struct {
 // null；deliverables 保持前端最新数组原样，后端不修改。
 type ProjectApprovalForm struct {
 	Operation       string              `json:"operation"`
-	ActualStart     string              `json:"actualStart"`
-	PercentComplete *int                `json:"percentComplete"`
+	ActualStart     flexibleString      `json:"actualStart"`
+	PercentComplete *flexibleInt        `json:"percentComplete"`
 	CheckedTaskIDs  []string            `json:"checkedTaskIds"`
 	Tasks           []ProjectTaskRow    `json:"tasks"`
 	Records         []ProjectRecordRow  `json:"records"`
@@ -109,10 +213,10 @@ type ProjectApprovalForm struct {
 // ProjectTaskRow 是表单里的一行工作任务。id 对应 Activity2 Task.@aras.id，
 // 不新增或删除任务定义；action 仅已有任务改动时为 "update"。
 type ProjectTaskRow struct {
-	ID              string                 `json:"id"`
+	ID              flexibleString         `json:"id"`
 	Label           string                 `json:"label"`
-	PercentComplete *int                   `json:"percentComplete"`
-	DueDate         string                 `json:"dueDate"`
+	PercentComplete *flexibleInt           `json:"percentComplete"`
+	DueDate         flexibleString         `json:"dueDate"`
 	Properties      map[string]interface{} `json:"properties,omitempty"`
 	Action          string                 `json:"action,omitempty"`
 }
@@ -121,26 +225,28 @@ type ProjectTaskRow struct {
 // 所属身份；新增行 id 为空、clientId 非空唯一、ownerIdentityId 为当前回报人、
 // action 为 "add"；删除既有行保留原值并标记 "delete" + previousAction。
 type ProjectRecordRow struct {
-	ID              string                 `json:"id"`
-	ClientID        string                 `json:"clientId"`
-	OwnerIdentityID string                 `json:"ownerIdentityId"`
+	ID              flexibleString         `json:"id"`
+	ClientID        flexibleString         `json:"clientId"`
+	OwnerIdentityID flexibleString         `json:"ownerIdentityId"`
 	Action          string                 `json:"action,omitempty"`
 	PreviousAction  string                 `json:"previousAction,omitempty"`
-	DateFrom        string                 `json:"dateFrom"`
-	DateTo          string                 `json:"dateTo"`
-	Hours           float64                `json:"hours"`
+	DateFrom        flexibleString         `json:"dateFrom"`
+	DateTo          flexibleString         `json:"dateTo"`
+	Hours           flexibleFloat          `json:"hours"`
 	Properties      map[string]interface{} `json:"properties,omitempty"`
 }
 
 // ProjectCommentRow 是表单里的一行工作说明，行身份规则与工作记录一致。
+// Properties 保留前端行上的其他扩展属性原样。
 type ProjectCommentRow struct {
-	ID              string `json:"id"`
-	ClientID        string `json:"clientId"`
-	OwnerIdentityID string `json:"ownerIdentityId"`
-	Action          string `json:"action,omitempty"`
-	PreviousAction  string `json:"previousAction,omitempty"`
-	Date            string `json:"date"`
-	Text            string `json:"text"`
+	ID              flexibleString         `json:"id"`
+	ClientID        flexibleString         `json:"clientId"`
+	OwnerIdentityID flexibleString         `json:"ownerIdentityId"`
+	Action          string                 `json:"action,omitempty"`
+	PreviousAction  string                 `json:"previousAction,omitempty"`
+	Date            flexibleString         `json:"date"`
+	Text            string                 `json:"text"`
+	Properties      map[string]interface{} `json:"properties,omitempty"`
 }
 
 // normalize 保证五个集合字段为非 nil 空切片（序列化为 [] 而非 null），
@@ -165,11 +271,11 @@ func (f *ProjectApprovalForm) normalize() *ProjectApprovalForm {
 	}
 	if f.PercentComplete != nil {
 		if *f.PercentComplete < 0 {
-			v := 0
+			v := flexibleInt(0)
 			f.PercentComplete = &v
 		}
 		if *f.PercentComplete > 100 {
-			v := 100
+			v := flexibleInt(100)
 			f.PercentComplete = &v
 		}
 	}
@@ -195,9 +301,9 @@ func normalizeProjectIDList(ids []string) []string {
 type ProjectApprovalDraft struct {
 	DraftID            string               `json:"draftId"`
 	Revision           int                  `json:"revision"`
-	ActivityID         string               `json:"activityId"`
-	ReporterIdentityID string               `json:"reporterIdentityId"`
-	AssignmentID       *string              `json:"assignmentId"`
+	ActivityID         flexibleString       `json:"activityId"`
+	ReporterIdentityID flexibleString       `json:"reporterIdentityId"`
+	AssignmentID       *flexibleString      `json:"assignmentId"`
 	Status             string               `json:"status"`
 	Form               *ProjectApprovalForm `json:"form"`
 }
@@ -206,17 +312,17 @@ type ProjectApprovalDraft struct {
 // reporterIdentityId 来自与该活动匹配的 approvalConfig。同一活动的多个回报人
 // 各自独立成笔，assignmentId 从配置取得（管理者可为 null）。
 type ProjectTaskBinding struct {
-	ActivityID         string  `json:"activityId"`
-	ReporterIdentityID string  `json:"reporterIdentityId"`
-	AssignmentID       *string `json:"assignmentId,omitempty"`
+	ActivityID         string          `json:"activityId"`
+	ReporterIdentityID string          `json:"reporterIdentityId"`
+	AssignmentID       *flexibleString `json:"assignmentId,omitempty"`
 }
 
 // parseMasterItemProjectBinding 从原始卡片提取活动 ID。卡片为 Aras 风格原始
-// 对象：act_id 是活动 ID。act_id 缺失时返回 false，该笔按「缺少任务数据」
-// 由模型澄清，不生成可操作草案。
+// 对象：act_id 是活动 ID（兼容字符串/数字编码）。act_id 缺失时返回 false，
+// 该笔按「缺少任务数据」由模型澄清，不生成可操作草案。
 func parseMasterItemProjectBinding(raw json.RawMessage) (string, bool) {
 	var item struct {
-		ActID string `json:"act_id"`
+		ActID flexibleString `json:"act_id"`
 	}
 	if err := json.Unmarshal(raw, &item); err != nil {
 		return "", false
@@ -224,7 +330,7 @@ func parseMasterItemProjectBinding(raw json.RawMessage) (string, bool) {
 	if item.ActID == "" {
 		return "", false
 	}
-	return item.ActID, true
+	return string(item.ActID), true
 }
 
 // matchConfig 返回与绑定标识（活动 + 回报人同时匹配）对应的回报上下文。
@@ -232,7 +338,7 @@ func parseMasterItemProjectBinding(raw json.RawMessage) (string, bool) {
 func (d *ProjectApprovalData) matchConfig(activityID, reporterIdentityID string) *ProjectApprovalConfigEntry {
 	for i := range d.ApprovalConfig {
 		cfg := &d.ApprovalConfig[i]
-		if cfg.ActivityID == activityID && cfg.ReporterIdentityID == reporterIdentityID {
+		if string(cfg.ActivityID) == activityID && string(cfg.ReporterIdentityID) == reporterIdentityID {
 			return cfg
 		}
 	}
@@ -246,7 +352,7 @@ func (d *ProjectApprovalData) editingDraft(activityID, reporterIdentityID string
 	for i := range d.ApprovalDrafts {
 		dr := &d.ApprovalDrafts[i]
 		if dr.Status == ProjectApprovalStatusEditing &&
-			dr.ActivityID == activityID && dr.ReporterIdentityID == reporterIdentityID {
+			string(dr.ActivityID) == activityID && string(dr.ReporterIdentityID) == reporterIdentityID {
 			return dr
 		}
 	}

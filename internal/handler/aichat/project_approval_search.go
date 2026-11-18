@@ -30,9 +30,10 @@ import (
 
 // ProjectTaskRef 是模型输出的项目任务引用。模型只产出 activityId 绑定，完整
 // 任务条目由后端按绑定从 approvalTaskIndex 组装，避免模型改写任务字段或
-// 编造任务。
+// 编造任务。activityId 使用 flexibleString 容错解析（见
+// project_approval_types.go），序列化时始终输出字符串。
 type ProjectTaskRef struct {
-	ActivityID string `json:"activityId"`
+	ActivityID flexibleString `json:"activityId"`
 }
 
 // projectTaskSearchOutput 是 project_approval_search 智能体的输出契约：message
@@ -68,7 +69,7 @@ func parseProjectTaskIndex(raw json.RawMessage) ([]projectTaskIndexEntry, error)
 		if ref.ActivityID == "" {
 			continue
 		}
-		entries = append(entries, projectTaskIndexEntry{activityID: ref.ActivityID})
+		entries = append(entries, projectTaskIndexEntry{activityID: string(ref.ActivityID)})
 	}
 	return entries, nil
 }
@@ -97,20 +98,20 @@ func selectProjectTasks(refs []ProjectTaskRef, entries []projectTaskIndexEntry) 
 	seen := make(map[string]struct{}, len(refs))
 	var problems []string
 	for i, ref := range refs {
-		ref.ActivityID = strings.TrimSpace(ref.ActivityID)
+		ref.ActivityID = flexibleString(strings.TrimSpace(string(ref.ActivityID)))
 		if ref.ActivityID == "" {
 			problems = append(problems, fmt.Sprintf("第 %d 条任务缺少 activityId", i+1))
 			continue
 		}
-		if _, ok := index[ref.ActivityID]; !ok {
+		if _, ok := index[string(ref.ActivityID)]; !ok {
 			problems = append(problems, fmt.Sprintf(
 				"第 %d 条任务不在 approvalTaskIndex 中：activityId=%s", i+1, ref.ActivityID))
 			continue
 		}
-		if _, dup := seen[ref.ActivityID]; dup {
+		if _, dup := seen[string(ref.ActivityID)]; dup {
 			continue
 		}
-		seen[ref.ActivityID] = struct{}{}
+		seen[string(ref.ActivityID)] = struct{}{}
 		selected = append(selected, ref)
 	}
 	return selected, problems

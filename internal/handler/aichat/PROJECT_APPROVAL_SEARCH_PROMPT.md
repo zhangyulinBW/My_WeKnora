@@ -37,7 +37,7 @@
 【输入说明】
 用户消息之后会附带 [用户提供的结构化上下文] JSON，各字段含义：
 - page：当前页面信息（pageType 为 projectApproval）。
-- approvalTaskIndex：当前可筛选的完整任务索引数组。每条任务至少包含 activityId（项目任务以活动为粒度），常见字段还有 name（任务名）、projectName（项目名）、menuCategory / menuPaths（菜单分组路径）、activityState（活动状态）、startDate、dueDate。任务以 activityId 唯一绑定。
+- approvalTaskIndex：当前可筛选的完整任务索引数组。每条任务至少包含 activityId（项目任务以活动为粒度），常见字段还有 taskName（任务名）、projectName（项目名）、assignedToName、menuCategory / menuPaths（菜单分组路径，含 menuLabel/groupLabel）、activityState / state（活动状态）、startDate、dueDate。任务以 activityId 唯一绑定。
 - dateContext：当前日期、时区与日期格式，用于“这个月/今天/本周”等相对时间换算。
 - defaultTaskStatus：未指定状态时的默认筛选状态（未回报）。
 

@@ -55,8 +55,8 @@ type projectApprovalModelDraft struct {
 // （按基线全量转化，不能只给改动行）。deliverables 不在此结构：产出只由前端
 // 维护，后端始终完整保留基线数组。
 type projectApprovalModelForm struct {
-	ActualStart     *string             `json:"actualStart"`
-	PercentComplete *int                `json:"percentComplete"`
+	ActualStart     *flexibleString     `json:"actualStart"`
+	PercentComplete *flexibleInt        `json:"percentComplete"`
 	CheckedTaskIDs  []string            `json:"checkedTaskIds"`
 	Tasks           []ProjectTaskRow    `json:"tasks"`
 	Records         []ProjectRecordRow  `json:"records"`
@@ -113,21 +113,21 @@ func buildProjectTaskSet(data *ProjectApprovalData) *projectTaskSet {
 		if cfg.ActivityID == "" || cfg.ReporterIdentityID == "" {
 			continue
 		}
-		if _, ok := added[cfg.ActivityID]; !ok {
+		if _, ok := added[string(cfg.ActivityID)]; !ok {
 			continue
 		}
-		key := projectTaskKey{activityID: cfg.ActivityID, reporterIdentityID: cfg.ReporterIdentityID}
+		key := projectTaskKey{activityID: string(cfg.ActivityID), reporterIdentityID: string(cfg.ReporterIdentityID)}
 		if _, dup := set.index[key]; dup {
 			continue
 		}
 		task := &projectTaskContext{
 			binding: ProjectTaskBinding{
-				ActivityID:         cfg.ActivityID,
-				ReporterIdentityID: cfg.ReporterIdentityID,
+				ActivityID:         string(cfg.ActivityID),
+				ReporterIdentityID: string(cfg.ReporterIdentityID),
 				AssignmentID:       cfg.AssignmentID,
 			},
 			cfg:        cfg,
-			inputDraft: data.editingDraft(cfg.ActivityID, cfg.ReporterIdentityID),
+			inputDraft: data.editingDraft(string(cfg.ActivityID), string(cfg.ReporterIdentityID)),
 		}
 		set.tasks = append(set.tasks, task)
 		set.index[key] = task
@@ -203,7 +203,7 @@ func mergeProjectApprovalForm(model *projectApprovalModelForm, baseline *Project
 	}
 	if model != nil {
 		if model.ActualStart != nil {
-			out.ActualStart = strings.TrimSpace(*model.ActualStart)
+			out.ActualStart = flexibleString(strings.TrimSpace(string(*model.ActualStart)))
 		}
 		if model.PercentComplete != nil {
 			out.PercentComplete = model.PercentComplete
@@ -230,8 +230,8 @@ func mergeProjectApprovalForm(model *projectApprovalModelForm, baseline *Project
 // revision 为 1。
 func assembleProjectApprovalDraft(modelDraft projectApprovalModelDraft, task *projectTaskContext) *ProjectApprovalDraft {
 	d := &ProjectApprovalDraft{
-		ActivityID:         task.binding.ActivityID,
-		ReporterIdentityID: task.binding.ReporterIdentityID,
+		ActivityID:         flexibleString(task.binding.ActivityID),
+		ReporterIdentityID: flexibleString(task.binding.ReporterIdentityID),
 		AssignmentID:       task.binding.AssignmentID,
 		Status:             ProjectApprovalStatusEditing,
 		Form:               mergeProjectApprovalForm(modelDraft.Form, projectTaskInputForm(task)),
