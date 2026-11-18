@@ -246,6 +246,10 @@ func (h *AIChatHandler) handleMessage(
 		handler = &normalIntentHandler{h: h}
 	}
 	handler.Handle(ctx, c, req, agent, tenantID)
+
+	// 标题自动生成：仅在会话尚无标题时以首条用户消息为源生成一次，
+	// 其余轮次/阶段不修改标题（见 title.go）。
+	h.maybeGenerateSessionTitle(ctx, req, agent, tenantID)
 }
 
 // gatePage 返回意图门控使用的页面：优先当前请求的 page，缺失或页面类型为空

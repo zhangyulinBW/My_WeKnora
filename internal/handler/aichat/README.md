@@ -32,6 +32,7 @@ WeKnora Agent 引擎（`sessionService.AgentQA`）或结构化搜索草稿生成
 | `attachments.go` | 消息内联附件：图片/文件解码、配额与类型校验、落存储、VLM 降级描述 |
 | `artifact_reference.go` | 沙箱产物引用处理（session 包同名文件的私有镜像，需保持同步）：`sandbox:` 引用重写、引用解析、合并/去重、公开视图 |
 | `start.go` | `start` 阶段：建立会话、持久化基础数据、生成推荐问题 |
+| `title.go` | 会话标题自动生成：首条用户消息回合结束后以该消息为源生成一次标题（`auto_title_enabled` 开关，已有标题不修改） |
 | `types.go` | 协议类型与常量（请求体、SSE 事件、`AIRequestType*`、`AIEvent*`、`AIProtocolVersion`） |
 | `APPROVAL_PROMPT.md` | 签核智能体系统提示词全文与意图提示词增补文案（部署指引） |
 | `APPROVAL_SEARCH_PROMPT.md` | 签核任务筛选智能体系统提示词全文与意图智能体提示词全文（部署指引） |
@@ -264,4 +265,13 @@ ai_chat:
   approval_enabled:    true    # 签核开关：true 时 processApproval 走签审草案，false 全走流式问答
   approval_search_agent_id: "..." # 签核任务筛选智能体（DB），提示词见 APPROVAL_SEARCH_PROMPT.md
   approval_search_enabled:  true  # 任务筛选开关：true 时 processApproval 的任务查找返回 approval_task_selection
+  auto_title_enabled:      true   # 会话标题自动生成：首条用户消息回合结束后生成一次标题，已有标题不修改
 ```
+
+## 会话标题自动生成（auto_title_enabled）
+
+开启后，`start` 建立会话后的第一个 `message` 回合结束时，自动以落库的首条
+用户消息为源生成会话标题（复用官方会话服务的 `GenerateTitle`，模型取
+`ai_chat` 的模型解析链）。标题一旦生成，后续轮次、`search_context` 阶段等
+其他时机都不会再修改；生成失败仅记日志，不影响对话结果。异步执行，不会拖长
+已结束的流式响应。

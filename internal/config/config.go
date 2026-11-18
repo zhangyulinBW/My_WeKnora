@@ -152,6 +152,10 @@ type AIChatConfig struct {
 	// inline previews; otherwise they fall back to normal streaming Q&A. Unlike
 	// search/approval, skill is not gated on page type.
 	SkillEnabled bool `yaml:"skill_enabled" json:"skill_enabled"`
+	// AutoTitleEnabled controls whether the endpoint auto-generates a session
+	// title after the first message turn: the title is generated once from the
+	// first user message (same model as the chat) and never modified afterwards.
+	AutoTitleEnabled bool `yaml:"auto_title_enabled" json:"auto_title_enabled"`
 	// Skill inline-defines the agent used by the skill intent directly in
 	// config.yaml. When non-nil it takes precedence over SkillAgentID.
 	Skill *AIChatAgentConfig `yaml:"skill" json:"skill,omitempty"`
