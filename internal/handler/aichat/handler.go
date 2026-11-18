@@ -40,6 +40,11 @@ const inlineApprovalAgentID = "ai-chat-approval-inline-agent"
 // 作用同 inlineAIAgentID，用于区分技能执行轮的驱动智能体。
 const inlineSkillAgentID = "ai-chat-skill-inline-agent"
 
+// inlineProjectApprovalAgentID 是 ai_chat.project_approval 内联定义未声明 id
+// 时使用的合成智能体 ID，作用同 inlineAIAgentID，用于区分项目任务汇报轮的
+// 驱动智能体。
+const inlineProjectApprovalAgentID = "ai-chat-project-approval-inline-agent"
+
 // AIChatHandler 实现自定义 /api/v1/ai/chat 协议。
 // 它是协议入口 + 智能体解析/会话/SSE 输出等基础设施；意图分类与分发见 intent.go，
 // 搜索流程见 search.go，Agent 执行见 agent_turn.go，start 流程见 start.go。
@@ -108,11 +113,13 @@ func NewAIChatHandler(
 		actions:            make(map[string]*pendingAction),
 	}
 	// 意图注册：normal 作为默认/回退意图最先注册，search、approval、
-	// approval_search、skill 其次。
+	// approval_search、project_approval、project_approval_search、skill 其次。
 	h.intents.register(&normalIntentHandler{h: h})
 	h.intents.register(&searchIntentHandler{h: h})
 	h.intents.register(&approvalIntentHandler{h: h})
 	h.intents.register(&approvalSearchIntentHandler{h: h})
+	h.intents.register(&projectApprovalIntentHandler{h: h})
+	h.intents.register(&projectApprovalSearchIntentHandler{h: h})
 	h.intents.register(&skillIntentHandler{h: h})
 	return h
 }
@@ -253,6 +260,42 @@ func (h *AIChatHandler) resolveSkillAgent(ctx context.Context) (*types.CustomAge
 			}
 			return agent, nil
 		}
+	}
+	return h.resolveAgent(ctx)
+}
+
+// resolveProjectApprovalAgent 加载用于项目任务汇报（回报草案生成）的智能体
+// （其系统提示词承载项目签审协议文档 3 的固定生成规则，参考全文见
+// PROJECT_APPROVAL_PROMPT.md）。解析顺序：config.yaml 内联定义
+// (ai_chat.project_approval) -> ai_chat.project_approval_agent_id
+// （custom_agents 表）-> 主智能体。
+func (h *AIChatHandler) resolveProjectApprovalAgent(ctx context.Context) (*types.CustomAgent, error) {
+	if h.config != nil && h.config.AIChat != nil {
+		if agent := h.agentFromInlineConfig(ctx, h.config.AIChat.ProjectApproval, inlineProjectApprovalAgentID); agent != nil {
+			return agent, nil
+		}
+		if h.config.AIChat.ProjectApprovalAgentID != "" {
+			agent, err := h.customAgentService.GetAgentByID(ctx, h.config.AIChat.ProjectApprovalAgentID)
+			if err != nil || agent == nil {
+				return nil, fmt.Errorf("project approval agent %s not found", h.config.AIChat.ProjectApprovalAgentID)
+			}
+			return agent, nil
+		}
+	}
+	return h.resolveAgent(ctx)
+}
+
+// resolveProjectApprovalSearchAgent 加载用于项目任务筛选的智能体（其系统提示词
+// 承载 project_approval_search 意图的筛选规则，参考全文见
+// PROJECT_APPROVAL_SEARCH_PROMPT.md）。解析顺序：
+// ai_chat.project_approval_search_agent_id（custom_agents 表）-> 主智能体。
+func (h *AIChatHandler) resolveProjectApprovalSearchAgent(ctx context.Context) (*types.CustomAgent, error) {
+	if h.config != nil && h.config.AIChat != nil && h.config.AIChat.ProjectApprovalSearchAgentID != "" {
+		agent, err := h.customAgentService.GetAgentByID(ctx, h.config.AIChat.ProjectApprovalSearchAgentID)
+		if err != nil || agent == nil {
+			return nil, fmt.Errorf("project approval search agent %s not found", h.config.AIChat.ProjectApprovalSearchAgentID)
+		}
+		return agent, nil
 	}
 	return h.resolveAgent(ctx)
 }
@@ -427,9 +470,17 @@ func (h *AIChatHandler) setSSEHeaders(c *gin.Context) {
 	c.Status(http.StatusOK)
 }
 
-// writeEvent 以 `data: {json}\n\n` 格式序列化一个 SSE 事件。
+// writeEvent 以 `data: {json}\n\n` 格式序列化一个 AIEvent 事件。
 func (h *AIChatHandler) writeEvent(c *gin.Context, ev AIEvent) {
-	b, _ := json.Marshal(ev)
+	h.writeJSONEvent(c, ev)
+}
+
+// writeJSONEvent 以 `data: {json}\n\n` 格式序列化任意事件载荷。供携带专用
+// 载荷结构的终止事件使用：project_approval_draft 的 approvalDrafts 与
+// AIEvent 的流程签审草案字段同名不同构，且 encoding/json 会静默丢弃同结构
+// 中的重名 tag 字段，因此该事件使用独立结构（projectApprovalDraftEvent）。
+func (h *AIChatHandler) writeJSONEvent(c *gin.Context, payload interface{}) {
+	b, _ := json.Marshal(payload)
 	// Be explicit about the SSE event name. It is semantically equivalent to
 	// omitting it ("message" is the SSE default), but makes this endpoint's
 	// frames match the standard chat stream for raw SSE consumers.

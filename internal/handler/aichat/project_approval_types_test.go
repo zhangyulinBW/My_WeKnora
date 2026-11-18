@@ -1,0 +1,268 @@
+package aichat
+
+// 项目任务汇报/筛选流程的单元测试：绑定与任务集合构建（活动+回报人成笔）、
+// 未提及区块保留/已提及转化的合并语义、草案结构硬校验、版本组装与任务
+// 筛选绑定校验。
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func mustProjectForm(t *testing.T, raw string) *ProjectApprovalForm {
+	t.Helper()
+	var f ProjectApprovalForm
+	if err := json.Unmarshal([]byte(raw), &f); err != nil {
+		t.Fatalf("unmarshal form: %v", err)
+	}
+	return f.normalize()
+}
+
+func mustProjectData(t *testing.T, raw string) *ProjectApprovalData {
+	t.Helper()
+	d, err := parseProjectApprovalData(json.RawMessage(raw))
+	if err != nil {
+		t.Fatalf("parse data: %v", err)
+	}
+	return d
+}
+
+// TestBuildProjectTaskSet 验证：已添加活动才成笔；同一活动多回报人独立成笔；
+// 未添加活动与缺失回报身份的配置被跳过；同一活动+回报人只保留一份。
+func TestBuildProjectTaskSet(t *testing.T) {
+	data := mustProjectData(t, `{
+		"masterItem": [{"act_id": "A1"}, {"act_id": "A2"}, {"name": "缺act_id"}],
+		"approvalConfig": [
+			{"activityId": "A1", "reporterIdentityId": "R1", "assignmentId": "ASG1"},
+			{"activityId": "A1", "reporterIdentityId": "R2", "assignmentId": null},
+			{"activityId": "A1", "reporterIdentityId": "R1", "assignmentId": "ASG1"},
+			{"activityId": "A9", "reporterIdentityId": "R1"},
+			{"activityId": "A2", "reporterIdentityId": ""}
+		],
+		"approvalItem": [],
+		"approvalDrafts": []
+	}`)
+	set := buildProjectTaskSet(data)
+	if len(set.tasks) != 2 {
+		t.Fatalf("tasks = %d, want 2 (A1/R1, A1/R2)", len(set.tasks))
+	}
+	r1 := set.lookup("A1", "R1")
+	if r1 == nil || r1.binding.AssignmentID == nil || *r1.binding.AssignmentID != "ASG1" {
+		t.Fatalf("A1/R1 binding = %+v, want assignmentId ASG1", r1)
+	}
+	r2 := set.lookup("A1", "R2")
+	if r2 == nil || r2.binding.AssignmentID != nil {
+		t.Fatalf("A1/R2 binding = %+v, want assignmentId nil（管理者）", r2)
+	}
+	if set.lookup("A2", "R1") != nil || set.lookup("A9", "R1") != nil {
+		t.Fatalf("未添加/缺身份的配置不应成笔")
+	}
+	if set.empty() {
+		t.Fatalf("set should not be empty")
+	}
+}
+
+// TestMergeProjectApprovalFormPreserveWhenOmitted 验证合并语义：未提及区块
+// 保留基线；deliverables 始终保留基线；operation 沿用输入值。
+func TestMergeProjectApprovalFormPreserveWhenOmitted(t *testing.T) {
+	baseline := mustProjectForm(t, `{
+		"operation": "complete",
+		"actualStart": "2026-11-10",
+		"percentComplete": 40,
+		"checkedTaskIds": ["T1"],
+		"tasks": [{"id": "T1", "label": "任务一", "percentComplete": 40, "dueDate": "2026-11-20", "properties": {"comments": ""}}],
+		"records": [{"id": "REC1", "clientId": "c1", "ownerIdentityId": "R1", "action": "update", "dateFrom": "2026-11-10", "dateTo": "2026-11-14", "hours": 24}],
+		"deliverables": [{"id": "REL1", "relatedId": "ITM1"}],
+		"comments": [{"id": "C1", "clientId": "cc1", "ownerIdentityId": "R1", "action": "update", "date": "2026-11-12", "text": "说明"}]
+	}`)
+	// 只明确输出 percentComplete，其余区块全部省略。
+	pc := 60
+	out := mergeProjectApprovalForm(&projectApprovalModelForm{PercentComplete: &pc}, baseline)
+	if out.Operation != "complete" {
+		t.Fatalf("operation = %q, want 沿用输入值 complete", out.Operation)
+	}
+	if out.ActualStart != "2026-11-10" || out.PercentComplete == nil || *out.PercentComplete != 60 {
+		t.Fatalf("scalar merge wrong: actualStart=%q percent=%v", out.ActualStart, out.PercentComplete)
+	}
+	if len(out.CheckedTaskIDs) != 1 || out.CheckedTaskIDs[0] != "T1" {
+		t.Fatalf("checkedTaskIds = %v, want 保留基线 [T1]", out.CheckedTaskIDs)
+	}
+	if len(out.Tasks) != 1 || len(out.Records) != 1 || len(out.Comments) != 1 {
+		t.Fatalf("未提及区块应保留基线：tasks=%d records=%d comments=%d", len(out.Tasks), len(out.Records), len(out.Comments))
+	}
+	if string(out.Deliverables[0]) != `{"id": "REL1", "relatedId": "ITM1"}` {
+		t.Fatalf("deliverables 应原样保留基线，got %s", out.Deliverables[0])
+	}
+}
+
+// TestMergeProjectApprovalFormApplyWhenMentioned 验证：明确输出的区块整体采用
+// （转化），包括有效 0 与显式空勾选。
+func TestMergeProjectApprovalFormApplyWhenMentioned(t *testing.T) {
+	baseline := mustProjectForm(t, `{
+		"percentComplete": 40,
+		"checkedTaskIds": ["T1"],
+		"tasks": [{"id": "T1", "label": "任务一", "percentComplete": 40}]
+	}`)
+	zero := 0
+	out := mergeProjectApprovalForm(&projectApprovalModelForm{
+		PercentComplete: &zero,
+		CheckedTaskIDs:  []string{},
+		Tasks:           []ProjectTaskRow{{ID: "T1", Label: "任务一（改）", PercentComplete: &zero}},
+	}, baseline)
+	if out.PercentComplete == nil || *out.PercentComplete != 0 {
+		t.Fatalf("percentComplete = %v, want 有效 0", out.PercentComplete)
+	}
+	if len(out.CheckedTaskIDs) != 0 {
+		t.Fatalf("checkedTaskIds = %v, want 显式清空 []", out.CheckedTaskIDs)
+	}
+	if out.Tasks[0].Label != "任务一（改）" {
+		t.Fatalf("tasks 未按已提及区块转化：%+v", out.Tasks[0])
+	}
+}
+
+// TestMergeProjectApprovalFormEmptyBaseline 验证：无基线时也能生成完整表单
+// （空切片而非 null）。
+func TestMergeProjectApprovalFormEmptyBaseline(t *testing.T) {
+	out := mergeProjectApprovalForm(nil, nil)
+	b, _ := json.Marshal(out)
+	s := string(b)
+	for _, key := range []string{`"tasks":[]`, `"records":[]`, `"deliverables":[]`, `"comments":[]`, `"checkedTaskIds":[]`} {
+		if !strings.Contains(s, key) {
+			t.Fatalf("form 缺少空集合字段 %s：%s", key, s)
+		}
+	}
+	if out.Operation != "report" || out.ActualStart != "" {
+		t.Fatalf("默认基线 = report/空，got %q/%q", out.Operation, out.ActualStart)
+	}
+}
+
+// TestValidateProjectApprovalDrafts 验证结构卡控：未知绑定、任务定义增删、
+// 清空区块、未知关系 ID、新增行缺 clientId、完成度越界、日期格式。
+func TestValidateProjectApprovalDrafts(t *testing.T) {
+	data := mustProjectData(t, `{
+		"masterItem": [{"act_id": "A1"}],
+		"approvalConfig": [{
+			"activityId": "A1", "reporterIdentityId": "R1",
+			"tasks": [{"id": "T1"}, {"id": "T2"}],
+			"currentForm": {
+				"records": [{"id": "REC1", "clientId": "c1", "ownerIdentityId": "R1"}],
+				"comments": [{"id": "C1", "clientId": "cc1", "ownerIdentityId": "R1"}]
+			}
+		}],
+		"approvalItem": [],
+		"approvalDrafts": []
+	}`)
+	tasks := buildProjectTaskSet(data)
+	if tasks.empty() {
+		t.Fatalf("task set should have A1/R1")
+	}
+	pc := 150
+	bad := []projectApprovalModelDraft{
+		{ActivityID: "A1", ReporterIdentityID: "R9", Form: &projectApprovalModelForm{}},                     // 未知绑定
+		{ActivityID: "A1", ReporterIdentityID: "R1", Form: &projectApprovalModelForm{PercentComplete: &pc}}, // 完成度越界
+	}
+	problems := validateProjectApprovalDrafts(bad, tasks)
+	if len(problems) != 2 {
+		t.Fatalf("problems = %v, want 2", problems)
+	}
+	// 任务定义增删 + 勾选未知 ID + 清空记录
+	form := &projectApprovalModelForm{
+		CheckedTaskIDs: []string{"T9"},
+		Tasks:          []ProjectTaskRow{{ID: "T1", Label: "只留一个"}},
+		Records:        []ProjectRecordRow{},
+		Comments:       []ProjectCommentRow{{ID: "C9", ClientID: "cc9", OwnerIdentityID: "R1"}},
+	}
+	problems = validateProjectApprovalDrafts([]projectApprovalModelDraft{
+		{ActivityID: "A1", ReporterIdentityID: "R1", Form: form},
+	}, tasks)
+	want := []string{"checkedTaskIds", "tasks", "records", "comments"}
+	for _, w := range want {
+		found := false
+		for _, p := range problems {
+			if strings.Contains(p, w) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("problems = %v, 缺少包含 %q 的违约项", problems, w)
+		}
+	}
+}
+
+// TestValidateProjectRecordRows 验证记录行的行身份与必填规则。
+func TestValidateProjectRecordRows(t *testing.T) {
+	base := mustProjectForm(t, `{"records": [{"id": "REC1", "clientId": "c1", "ownerIdentityId": "R1", "dateFrom": "2026-11-10", "dateTo": "2026-11-14", "hours": 24}]}`)
+	problems := validateProjectRecordRows([]ProjectRecordRow{
+		{ID: "REC9", ClientID: "c9"}, // 未知关系
+		{ID: "", Action: "add", OwnerIdentityID: "R1", DateFrom: "2026-11-18", DateTo: "2026-11-19", Hours: 8},                 // 缺 clientId
+		{ID: "", ClientID: "c2", Action: "add", OwnerIdentityID: "R1", DateFrom: "2026-11-18", DateTo: "2026-11-17", Hours: 8}, // 结束早于开始
+	}, baselineRecordIDs(base), "form")
+	if len(problems) != 3 {
+		t.Fatalf("problems = %v, want 3", problems)
+	}
+}
+
+// TestAssembleProjectApprovalDraft 验证：沿用输入草案递增 revision，新实例
+// revision 为 1；表单为合并结果。
+func TestAssembleProjectApprovalDraft(t *testing.T) {
+	data := mustProjectData(t, `{
+		"masterItem": [{"act_id": "A1"}],
+		"approvalConfig": [{"activityId": "A1", "reporterIdentityId": "R1", "currentForm": {"percentComplete": 20}}],
+		"approvalItem": [],
+		"approvalDrafts": [{"draftId": "D1", "revision": 2, "activityId": "A1", "reporterIdentityId": "R1", "status": "editing", "form": {"percentComplete": 30}}]
+	}`)
+	tasks := buildProjectTaskSet(data)
+	d := assembleProjectApprovalDraft(projectApprovalModelDraft{
+		ActivityID: "A1", ReporterIdentityID: "R1", Form: &projectApprovalModelForm{},
+	}, tasks.lookup("A1", "R1"))
+	if d.DraftID != "D1" || d.Revision != 3 {
+		t.Fatalf("draft = %s rev %d, want D1 rev 3", d.DraftID, d.Revision)
+	}
+	if d.Form == nil || d.Form.PercentComplete == nil || *d.Form.PercentComplete != 30 {
+		t.Fatalf("form 应保留 editing 草案基线，got %+v", d.Form)
+	}
+	if d.Status != ProjectApprovalStatusEditing {
+		t.Fatalf("status = %s, want editing", d.Status)
+	}
+	// 新实例
+	nd := assembleProjectApprovalDraft(projectApprovalModelDraft{
+		ActivityID: "A1", ReporterIdentityID: "R1", Form: &projectApprovalModelForm{},
+	}, &projectTaskContext{binding: ProjectTaskBinding{ActivityID: "A1", ReporterIdentityID: "R1"}})
+	if nd.Revision != 1 || nd.DraftID == "" || nd.DraftID == "D1" {
+		t.Fatalf("new draft = %s rev %d, want 新 ID rev 1", nd.DraftID, nd.Revision)
+	}
+}
+
+// TestSelectProjectTasks 验证任务筛选绑定的成员校验与去重。
+func TestSelectProjectTasks(t *testing.T) {
+	entries := []projectTaskIndexEntry{{activityID: "A1"}, {activityID: "A2"}}
+	selected, problems := selectProjectTasks([]ProjectTaskRef{
+		{ActivityID: "A1"}, {ActivityID: "A1"}, {ActivityID: "A9"}, {ActivityID: " "},
+	}, entries)
+	if len(selected) != 1 || selected[0].ActivityID != "A1" {
+		t.Fatalf("selected = %+v, want [A1]", selected)
+	}
+	if len(problems) != 2 {
+		t.Fatalf("problems = %v, want 2（A9 不在索引、缺 activityId）", problems)
+	}
+}
+
+// TestParseProjectTaskIndex 验证索引解析与脏数据跳过。
+func TestParseProjectTaskIndex(t *testing.T) {
+	entries, err := parseProjectTaskIndex(json.RawMessage(`[
+		{"activityId": "A1", "name": "任务一"},
+		{"name": "缺活动ID"},
+		{"activityId": "A2"}
+	]`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(entries) != 2 || entries[0].activityID != "A1" || entries[1].activityID != "A2" {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if _, err := parseProjectTaskIndex(json.RawMessage(`{"activityId": "A1"}`)); err == nil {
+		t.Fatalf("非数组应报错")
+	}
+}

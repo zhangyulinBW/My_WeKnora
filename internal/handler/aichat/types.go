@@ -204,6 +204,10 @@ type AIEvent struct {
 	// 任务绑定数组，只包含 activityId + assignmentId；前端按绑定在本地
 	// 任务索引中定位任务，不在事件里回传完整索引条目。
 	SelectedTasks []ApprovalTaskRef `json:"selectedTasks,omitempty"`
+	// ProjectSelectedTasks 是 project_approval_task_selection 事件的载荷：
+	// 筛选出的项目任务绑定数组（只含 activityId），前端按绑定在本地任务
+	// 索引中定位任务，不在事件里回传完整索引条目。
+	ProjectSelectedTasks []ProjectTaskRef `json:"projectSelectedTasks,omitempty"`
 	// Previews 是 skill 意图 answer_done 事件携带的会话产物预览（内联完整
 	// 内容）。每项 id 对应答案正文里的锚点 #ai-preview-<id>，前端点击锚点时
 	// 用对应 preview 的 data 直接渲染（如 iframe srcdoc）。无会话产物时该
@@ -257,6 +261,13 @@ type AIChatEventPayload struct {
 	// SelectedTasks 是 approval_search 意图筛选出的任务绑定（activityId +
 	// assignmentId）。回放时前端按绑定在本地任务索引中定位，找不到需容错。
 	SelectedTasks []ApprovalTaskRef `json:"selectedTasks,omitempty"`
+	// ProjectApprovalDrafts 是 project_approval 意图后端组装后的项目回报
+	// 草案。键名与 ApprovalDrafts 不同（projectApprovalDrafts）：encoding/json
+	// 会静默丢弃同结构中的重名 tag 字段，前端按 eventType 判别读取。
+	ProjectApprovalDrafts []*ProjectApprovalDraft `json:"projectApprovalDrafts,omitempty"`
+	// ProjectSelectedTasks 是 project_approval_search 意图筛选出的项目任务
+	// 绑定（只含 activityId）。回放时前端按绑定在本地任务索引中定位。
+	ProjectSelectedTasks []ProjectTaskRef `json:"projectSelectedTasks,omitempty"`
 	// Suggestions 是本轮推荐问题，与终止事件携带的一致。
 	Suggestions []AISuggestionItem `json:"suggestions,omitempty"`
 }
@@ -277,22 +288,24 @@ func marshalAIChatEventPayload(p *AIChatEventPayload) types.JSON {
 
 // AI event `type` values.
 const (
-	AIEventAnswerChunk           = "answer_chunk"
-	AIEventAnswerDone            = "answer_done"
-	AIEventArtifacts             = "artifacts"   // skill-generated files attached after the turn
-	AIEventThinking              = "thinking"    // agent reasoning step
-	AIEventToolCall              = "tool_call"   // agent tool invocation
-	AIEventToolResult            = "tool_result" // agent tool result
-	AIEventAdminInfo             = "admin_info"  // record_admin_info record: content=detail, data={category,tool_call_id}; replaces this tool's generic tool_call/tool_result frames
-	AIEventReferences            = "references"  // knowledge references
-	AIEventReflection            = "reflection"  // agent reflection step
-	AIEventNeedSearchContext     = "need_search_context"
-	AIEventSearchDraft           = "search_draft"
-	AIEventNeedClarification     = "need_clarification"
-	AIEventApprovalDraft         = "approval_draft"          // 签审轮终止事件：message 承载正文说明，approvalDrafts 承载草案（含 AIassessment），suggestions 携带本轮推荐问题；其后不追加 answer_done
-	AIEventApprovalTaskSelection = "approval_task_selection" // 签核任务筛选终止事件：message 承载正文说明，selectedTasks 承载任务绑定（activityId + assignmentId），suggestions 携带本轮推荐问题；其后不追加 answer_done
-	AIEventSuggestions           = "suggestions"
-	AIEventError                 = "error"
+	AIEventAnswerChunk                  = "answer_chunk"
+	AIEventAnswerDone                   = "answer_done"
+	AIEventArtifacts                    = "artifacts"   // skill-generated files attached after the turn
+	AIEventThinking                     = "thinking"    // agent reasoning step
+	AIEventToolCall                     = "tool_call"   // agent tool invocation
+	AIEventToolResult                   = "tool_result" // agent tool result
+	AIEventAdminInfo                    = "admin_info"  // record_admin_info record: content=detail, data={category,tool_call_id}; replaces this tool's generic tool_call/tool_result frames
+	AIEventReferences                   = "references"  // knowledge references
+	AIEventReflection                   = "reflection"  // agent reflection step
+	AIEventNeedSearchContext            = "need_search_context"
+	AIEventSearchDraft                  = "search_draft"
+	AIEventNeedClarification            = "need_clarification"
+	AIEventApprovalDraft                = "approval_draft"                  // 签审轮终止事件：message 承载正文说明，approvalDrafts 承载草案（含 AIassessment），suggestions 携带本轮推荐问题；其后不追加 answer_done
+	AIEventApprovalTaskSelection        = "approval_task_selection"         // 签核任务筛选终止事件：message 承载正文说明，selectedTasks 承载任务绑定（activityId + assignmentId），suggestions 携带本轮推荐问题；其后不追加 answer_done
+	AIEventProjectApprovalDraft         = "project_approval_draft"          // 项目任务汇报终止事件：message 承载正文说明，approvalDrafts 承载项目回报草案（activityId + reporterIdentityId），suggestions 携带本轮推荐问题；其后不追加 answer_done
+	AIEventProjectApprovalTaskSelection = "project_approval_task_selection" // 项目任务筛选终止事件：message 承载正文说明，projectSelectedTasks 承载任务绑定（只含 activityId），suggestions 携带本轮推荐问题；其后不追加 answer_done
+	AIEventSuggestions                  = "suggestions"
+	AIEventError                        = "error"
 )
 
 // AI request `type` values.

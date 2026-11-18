@@ -26,13 +26,17 @@ type Intent string
 
 // 已识别的意图。normal 是默认/回退意图，search 是搜索任务意图，
 // approval 是流程签审草案意图（仅 processApproval 页面生效），
-// approval_search 是签核任务筛选意图（仅 processApproval 页面生效）。
+// approval_search 是签核任务筛选意图（仅 processApproval 页面生效），
+// project_approval 是项目任务汇报意图（仅 projectApproval 页面生效），
+// project_approval_search 是项目任务筛选意图（仅 projectApproval 页面生效）。
 const (
-	IntentNormal         Intent = "normal"
-	IntentSearch         Intent = "search"
-	IntentApproval       Intent = "approval"
-	IntentApprovalSearch Intent = "approval_search"
-	IntentSkill          Intent = "skill"
+	IntentNormal                Intent = "normal"
+	IntentSearch                Intent = "search"
+	IntentApproval              Intent = "approval"
+	IntentApprovalSearch        Intent = "approval_search"
+	IntentProjectApproval       Intent = "project_approval"
+	IntentProjectApprovalSearch Intent = "project_approval_search"
+	IntentSkill                 Intent = "skill"
 )
 
 // intentHandler 是某个意图的处理逻辑。
@@ -140,6 +144,38 @@ func (s *skillIntentHandler) Handle(
 	s.h.handleSkillTurn(ctx, c, req, agent, tenantID)
 }
 
+// projectApprovalIntentHandler 是项目任务汇报意图的适配器，委托给
+// AIChatHandler.handleProjectApprovalMessage。
+type projectApprovalIntentHandler struct{ h *AIChatHandler }
+
+func (p *projectApprovalIntentHandler) Intent() Intent { return IntentProjectApproval }
+
+func (p *projectApprovalIntentHandler) Handle(
+	ctx context.Context,
+	c *gin.Context,
+	req *AIChatRequest,
+	agent *types.CustomAgent,
+	tenantID uint64,
+) {
+	p.h.handleProjectApprovalMessage(ctx, c, req, agent, tenantID)
+}
+
+// projectApprovalSearchIntentHandler 是项目任务筛选意图的适配器，委托给
+// AIChatHandler.handleProjectApprovalSearchMessage。
+type projectApprovalSearchIntentHandler struct{ h *AIChatHandler }
+
+func (p *projectApprovalSearchIntentHandler) Intent() Intent { return IntentProjectApprovalSearch }
+
+func (p *projectApprovalSearchIntentHandler) Handle(
+	ctx context.Context,
+	c *gin.Context,
+	req *AIChatRequest,
+	agent *types.CustomAgent,
+	tenantID uint64,
+) {
+	p.h.handleProjectApprovalSearchMessage(ctx, c, req, agent, tenantID)
+}
+
 // handleMessage 通过意图分析智能体对消息进行分类、持久化意图，
 // 然后经意图注册表分发到对应的处理逻辑。
 func (h *AIChatHandler) handleMessage(
@@ -206,6 +242,17 @@ func (h *AIChatHandler) handleMessage(
 		intent = IntentNormal
 	}
 
+	// 项目签审两类意图同样受分析守卫保护：projectApproval 页面上的统计请求
+	// （如「统计本月项目任务完成度」）产物是统计结果，不生成回报草案或任务列表。
+	if intent == IntentProjectApproval && looksLikeAnalysisRequest(req.Message) {
+		logger.Infof(ctx, "AI chat intent corrected project_approval->normal (analysis guard): %s", req.Message)
+		intent = IntentNormal
+	}
+	if intent == IntentProjectApprovalSearch && looksLikeAnalysisRequest(req.Message) {
+		logger.Infof(ctx, "AI chat intent corrected project_approval_search->normal (analysis guard): %s", req.Message)
+		intent = IntentNormal
+	}
+
 	// 签核动作误判兜底：意图模型对 processApproval 页面上「帮我提交这四份
 	// 任务」这类明确签核动作存在概率性判为 normal（同一句话多次分类结果
 	// 不一致）。命中「明确任务指代/草案对象 + 签核动作」时按确定性规则纠正
@@ -217,6 +264,19 @@ func (h *AIChatHandler) handleMessage(
 		looksLikeApprovalActionRequest(req.Message) {
 		logger.Infof(ctx, "AI chat intent corrected %s->approval (approval action guard): %s", intent, req.Message)
 		intent = IntentApproval
+	}
+
+	// 项目任务汇报动作误判兜底：与签核动作守卫同理，projectApproval 页面上
+	// 「帮我提交这四份回报」「把当前任务的完成度更新为 60」这类明确汇报动作
+	// 存在概率性判为 normal。命中「明确任务指代 + 汇报动作」时纠正为
+	// project_approval。该守卫只在项目签审门控开启且页面为 projectApproval
+	// 时生效。
+	if intent != IntentProjectApproval &&
+		h.shouldProjectApprove(ctx, req, tenantID) &&
+		!looksLikeAnalysisRequest(req.Message) &&
+		looksLikeProjectApprovalActionRequest(req.Message) {
+		logger.Infof(ctx, "AI chat intent corrected %s->project_approval (project approval action guard): %s", intent, req.Message)
+		intent = IntentProjectApproval
 	}
 
 	// 搜索开关：search 意图只在「开关开启 + 页面为 largeTable」时才走结构化搜索流程；
@@ -234,6 +294,18 @@ func (h *AIChatHandler) handleMessage(
 	// 签核任务筛选开关：approval_search 意图只在「开关开启 + 页面为
 	// processApproval」时才走任务筛选流程；否则回退 normal。
 	if intent == IntentApprovalSearch && !h.shouldApprovalSearch(ctx, req, tenantID) {
+		intent = IntentNormal
+	}
+
+	// 项目任务汇报开关：project_approval 意图只在「开关开启 + 页面为
+	// projectApproval」时才走回报草案流程；否则回退 normal。
+	if intent == IntentProjectApproval && !h.shouldProjectApprove(ctx, req, tenantID) {
+		intent = IntentNormal
+	}
+
+	// 项目任务筛选开关：project_approval_search 意图只在「开关开启 + 页面为
+	// projectApproval」时才走任务筛选流程；否则回退 normal。
+	if intent == IntentProjectApprovalSearch && !h.shouldProjectApprovalSearch(ctx, req, tenantID) {
 		intent = IntentNormal
 	}
 
@@ -307,6 +379,28 @@ func (h *AIChatHandler) shouldSkill(ctx context.Context, req *AIChatRequest, ten
 	return h.config != nil && h.config.AIChat != nil && h.config.AIChat.SkillEnabled
 }
 
+// shouldProjectApprove 判断当前请求是否应走项目任务汇报流程：
+// 仅当 config 开启项目签审开关、且页面类型为 projectApproval 时返回 true。
+// 页面优先取当前请求的 page，未携带时回退到 start 上下文里的 page。
+func (h *AIChatHandler) shouldProjectApprove(ctx context.Context, req *AIChatRequest, tenantID uint64) bool {
+	if h.config == nil || h.config.AIChat == nil || !h.config.AIChat.ProjectApprovalEnabled {
+		return false
+	}
+	page := h.gatePage(ctx, req, tenantID)
+	return page != nil && page.PageType == PageTypeProjectApproval
+}
+
+// shouldProjectApprovalSearch 判断当前请求是否应走项目任务筛选流程：
+// 仅当 config 开启项目任务筛选开关、且页面类型为 projectApproval 时返回 true。
+// 页面优先取当前请求的 page，未携带时回退到 start 上下文里的 page。
+func (h *AIChatHandler) shouldProjectApprovalSearch(ctx context.Context, req *AIChatRequest, tenantID uint64) bool {
+	if h.config == nil || h.config.AIChat == nil || !h.config.AIChat.ProjectApprovalSearchEnabled {
+		return false
+	}
+	page := h.gatePage(ctx, req, tenantID)
+	return page != nil && page.PageType == PageTypeProjectApproval
+}
+
 // classifyIntent 使用意图分析智能体的系统提示词 + 模型（来自 ai_chat.intent_agent_id）
 // 返回类型化的 Intent。若意图智能体未声明自身模型，则回退到 ai_chat.model_id，
 // 再回退到主智能体的模型。
@@ -356,6 +450,10 @@ func (h *AIChatHandler) classifyIntent(
 		return IntentApproval, nil
 	case string(IntentApprovalSearch):
 		return IntentApprovalSearch, nil
+	case string(IntentProjectApproval):
+		return IntentProjectApproval, nil
+	case string(IntentProjectApprovalSearch):
+		return IntentProjectApprovalSearch, nil
 	case string(IntentSkill):
 		return IntentSkill, nil
 	default:
@@ -437,6 +535,53 @@ func looksLikeApprovalActionRequest(message string) bool {
 	}
 	hasAction := false
 	for _, verb := range approvalActionKeywords {
+		if strings.Contains(message, verb) {
+			hasAction = true
+			break
+		}
+	}
+	if !hasAction {
+		return false
+	}
+	for _, ref := range approvalTaskRefs {
+		if strings.Contains(message, ref) {
+			return true
+		}
+	}
+	return false
+}
+
+// projectApprovalActionKeywords 是项目任务汇报的动作词。只有在同一句里出现
+// 明确任务指代或明确的回报/草案对象时，才把 normal 纠正为 project_approval。
+var projectApprovalActionKeywords = []string{
+	"回报", "汇报", "提交", "完成", "填写", "更新", "补充", "修改",
+	"勾选", "保存", "暂存", "整理",
+}
+
+// projectApprovalExplicitActions 是无需任务指代也明确指向回报草案的动作短语。
+var projectApprovalExplicitActions = []string{
+	"提交回报", "提交汇报", "完成回报", "完成汇报", "生成回报", "生成汇报",
+	"生成草案", "保存草案", "修改草案", "整理草案", "填写回报", "补充回报",
+}
+
+// looksLikeProjectApprovalActionRequest 判断消息是否为 projectApproval 页面上
+// 对「已经明确/已添加/当前选中」项目任务的回报动作（生成/修改草案、填写
+// 实际开始日/完成度/工作记录/工作说明、勾选任务等）。用于纠正意图模型把这
+// 类动作概率性判成 normal 的问题；批量查找（所有ECO项目任务）、询问与分析
+// 类请求不命中。任务指代复用签核的明确指代集合（这几/这些/当前/选中/已添加）。
+func looksLikeProjectApprovalActionRequest(message string) bool {
+	for _, marker := range approvalConsultationMarkers {
+		if strings.Contains(message, marker) {
+			return false
+		}
+	}
+	for _, phrase := range projectApprovalExplicitActions {
+		if strings.Contains(message, phrase) {
+			return true
+		}
+	}
+	hasAction := false
+	for _, verb := range projectApprovalActionKeywords {
 		if strings.Contains(message, verb) {
 			hasAction = true
 			break

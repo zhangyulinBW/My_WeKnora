@@ -126,6 +126,18 @@ type AIChatConfig struct {
 	// internal/handler/aichat/APPROVAL_SEARCH_PROMPT.md. Empty falls back to
 	// AgentID.
 	ApprovalSearchAgentID string `yaml:"approval_search_agent_id" json:"approval_search_agent_id"`
+	// ProjectApprovalAgentID is the custom agent used to generate project
+	// report drafts for the project_approval intent (projectApproval pages).
+	// Its system prompt carries the draft-generation rules documented in
+	// internal/handler/aichat/PROJECT_APPROVAL_PROMPT.md. Empty falls back to
+	// the inline ProjectApproval definition below, then AgentID.
+	ProjectApprovalAgentID string `yaml:"project_approval_agent_id" json:"project_approval_agent_id"`
+	// ProjectApprovalSearchAgentID is the custom agent used to filter project
+	// tasks for the project_approval_search intent (projectApproval pages).
+	// Its system prompt carries the task-filtering rules documented in
+	// internal/handler/aichat/PROJECT_APPROVAL_SEARCH_PROMPT.md. Empty falls
+	// back to AgentID.
+	ProjectApprovalSearchAgentID string `yaml:"project_approval_search_agent_id" json:"project_approval_search_agent_id"`
 	// SearchEnabled controls whether the search intent takes the "structured
 	// search draft" path. When true (and the page is a largeTable), the search
 	// intent generates structured search conditions; otherwise it falls back
@@ -141,6 +153,17 @@ type AIChatConfig struct {
 	// processApproval page), task-lookup requests return an approval_tasks
 	// event; otherwise they fall back to normal streaming Q&A.
 	ApprovalSearchEnabled bool `yaml:"approval_search_enabled" json:"approval_search_enabled"`
+	// ProjectApprovalEnabled controls whether the project_approval intent takes
+	// the "structured project report draft" path. When true (and the page is a
+	// projectApproval page), report requests generate editable project report
+	// drafts; otherwise they fall back to normal streaming Q&A.
+	ProjectApprovalEnabled bool `yaml:"project_approval_enabled" json:"project_approval_enabled"`
+	// ProjectApprovalSearchEnabled controls whether the project_approval_search
+	// intent takes the "structured project task list" path. When true (and the
+	// page is a projectApproval page), task-lookup requests return a
+	// project_approval_task_selection event; otherwise they fall back to normal
+	// streaming Q&A.
+	ProjectApprovalSearchEnabled bool `yaml:"project_approval_search_enabled" json:"project_approval_search_enabled"`
 	// SkillAgentID is the custom agent that executes skills for the skill intent
 	// (e.g. xlsx → static HTML page). Its system prompt carries the skill-run
 	// contract documented in internal/handler/aichat/SKILL_PROMPT.md. Empty
@@ -168,6 +191,11 @@ type AIChatConfig struct {
 	// The system prompt should follow the contract documented in
 	// internal/handler/aichat/APPROVAL_PROMPT.md.
 	Approval *AIChatAgentConfig `yaml:"approval" json:"approval,omitempty"`
+	// ProjectApproval inline-defines the agent used by the project_approval
+	// intent directly in config.yaml. When non-nil it takes precedence over
+	// ProjectApprovalAgentID. The system prompt should follow the contract
+	// documented in internal/handler/aichat/PROJECT_APPROVAL_PROMPT.md.
+	ProjectApproval *AIChatAgentConfig `yaml:"project_approval" json:"project_approval,omitempty"`
 }
 
 // AIChatAgentConfig is the inline agent definition under ai_chat.agent. The
