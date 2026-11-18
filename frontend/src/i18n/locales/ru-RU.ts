@@ -5171,6 +5171,7 @@ export default {
     refreshSuggestedQuestions: 'Ещё',
     thinking: 'Думаю...',
     thinkingAlt: 'Обдумывание...',
+    aiStructuredData: 'Структурированные данные ИИ',
     conversationTime: {
       today: 'Сегодня {time}',
       yesterday: 'Вчера {time}',

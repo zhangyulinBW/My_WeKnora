@@ -128,7 +128,8 @@
                             <div v-if="session.role == 'assistant' && shouldRenderAssistantMessage(session)"
                                 class="message-row"
                                 :data-message-id="session.id || undefined">
-                                <botmsg :content="session.content" :session="session" :session-id="session_id"
+                                <botmsg :content="aiChatEnvelopeContent(session) ? '' : session.content"
+                                    :session="session" :session-id="session_id"
                                     :user-query="getUserQuery(index)" @scroll-bottom="scrollToBottom"
                                     :isFirstEnter="isFirstEnter" :embeddedMode="embeddedMode"
                                     :follow-up-loading="Boolean(session.suggestionLoading && !session.suggestionSet?.questions?.length)"
@@ -140,6 +141,8 @@
                                     @ask-assistant="handleAskAssistant"
                                     @render-complete-change="(ready) => handleAnswerRenderComplete(session, ready)">
                                 </botmsg>
+                                <AiChatPayloadPanel v-if="session.ai_chat_payload"
+                                    :payload="session.ai_chat_payload" />
                                 <FollowUpSuggestions v-if="!isAutomationSession && session.answerFullyRendered && !session.steerForked && !session.suggestionsDismissed"
                                     :suggestion-set="session.suggestionSet"
                                     :loading="session.suggestionLoading"
@@ -246,6 +249,7 @@ import {
     pendingComposerApprovals,
 } from './components/hostApproval';
 import botmsg from './components/botmsg.vue';
+import AiChatPayloadPanel from './components/AiChatPayloadPanel.vue';
 import usermsg from './components/usermsg.vue';
 import { getMessageList, getSession, forkSession, rewindSession } from "@/api/chat/index";
 import { resolveForkAffordance } from './forkPoint';
@@ -977,6 +981,16 @@ const getUserQuery = (index) => {
         return previous.content || '';
     }
     return '';
+};
+
+// ai_chat 终止事件的结构化载荷（ai_chat_payload 列，随官方历史接口返回）。
+// search 轮的正文本身就是 envelope JSON，载荷存在时不再重复渲染原文，
+// 由 AiChatPayloadPanel 面板展示结构化内容；approval 等纯正文轮次保留正文。
+const aiChatEnvelopeContent = (message) => {
+    const payload = message?.ai_chat_payload;
+    if (!payload || !payload.eventType) return false;
+    const text = String(message?.content || '').trim();
+    return text.startsWith('{') && text.endsWith('}');
 };
 
 watch([() => route.params], async (newvalue) => {

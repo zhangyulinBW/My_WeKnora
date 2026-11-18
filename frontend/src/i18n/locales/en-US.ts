@@ -4553,6 +4553,7 @@ export default {
     refreshSuggestedQuestions: 'More',
     thinking: 'Thinking...',
     thinkingAlt: 'Thinking in progress',
+    aiStructuredData: 'AI structured data',
     conversationTime: {
       today: 'Today {time}',
       yesterday: 'Yesterday {time}',

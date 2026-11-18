@@ -137,7 +137,7 @@ func NewAIChatHandler(
 // @Security     ApiKeyAuth
 // @Router       /ai/chat [post]
 func (h *AIChatHandler) Chat(c *gin.Context) {
-	ctx := c.Request.Context()
+	ctx := h.withSessionOwnerIdentity(c.Request.Context())
 
 	var req AIChatRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -435,9 +435,31 @@ func (h *AIChatHandler) isKnowledgeQAModel(ctx context.Context, modelID string) 
 	return m.Type == types.ModelTypeKnowledgeQA
 }
 
+// withSessionOwnerIdentity 在 ai_chat.session_owner_user_id 配置了 Web 用户时，
+// 把请求上下文的调用身份切换为该用户（web_user principal + 用户 ID）。会话与
+// 消息服务的读写按调用方作用域过滤（见 sessionUserIDForLookup），归属绑定后
+// API key 主体不再能看到自己的会话，因此整条请求链路以绑定用户身份执行：
+// aichat 自身的消息落库可通过，官方 UI 的会话列表与历史接口对该用户可见。
+// 鉴权与租户判定已在入口中间件完成，此切换不改变访问控制；未配置绑定时
+// 原样返回，行为与历史完全一致。
+func (h *AIChatHandler) withSessionOwnerIdentity(ctx context.Context) context.Context {
+	if h.config == nil || h.config.AIChat == nil {
+		return ctx
+	}
+	bound := strings.TrimSpace(h.config.AIChat.SessionOwnerUserID)
+	if bound == "" {
+		return ctx
+	}
+	ctx = context.WithValue(ctx, types.UserIDContextKey, bound)
+	return types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: bound})
+}
+
 // getOrCreateSession 将不透明的 conversationId 映射到 WeKnora 会话，
 // 首次使用时创建。会话所有者来自 SessionOwnerIDFromContext，
 // 以确保与 CreateMessage 的会话查找范围一致。
+// ai_chat.session_owner_user_id 配置了 Web 用户时，归属改写为该用户
+// （裸 users.id，与 Web 会话同格式），官方 UI 会话列表即可见这些对话；
+// 空值保持 API key 主体作用域不变。
 // 若已存在的会话所有者不匹配（例如由早期错误合成用户导致），则就地修复，
 // 使后续每轮对话的带范围查找都能成功。
 func (h *AIChatHandler) getOrCreateSession(
@@ -446,6 +468,11 @@ func (h *AIChatHandler) getOrCreateSession(
 	tenantID uint64,
 ) (*types.Session, error) {
 	ownerID := types.SessionOwnerIDFromContext(ctx)
+	if h.config != nil && h.config.AIChat != nil {
+		if bound := strings.TrimSpace(h.config.AIChat.SessionOwnerUserID); bound != "" {
+			ownerID = bound
+		}
+	}
 	if session, err := h.sessionService.GetSessionByID(ctx, tenantID, conversationID); err == nil && session != nil {
 		if session.UserID != ownerID {
 			if err := h.sessionService.SetSessionOwnerID(ctx, tenantID, conversationID, ownerID); err == nil {

@@ -179,6 +179,15 @@ type AIChatConfig struct {
 	// title after the first message turn: the title is generated once from the
 	// first user message (same model as the chat) and never modified afterwards.
 	AutoTitleEnabled bool `yaml:"auto_title_enabled" json:"auto_title_enabled"`
+	// SessionOwnerUserID optionally attributes every ai_chat session to the web
+	// user with this users.id. Empty keeps the default API-key principal scope
+	// ("api_tenant_key:<tenantID>:<keyID>"), which the web UI's session list
+	// cannot see. When set, sessions are stored with the bare user ID (the same
+	// ownership format as web-created sessions), so that user sees the
+	// conversations — including the structured ai_chat_payload payloads — in
+	// the official chat UI. The user must belong to the same tenant; the value
+	// is admin-controlled config and is not validated against the users table.
+	SessionOwnerUserID string `yaml:"session_owner_user_id" json:"session_owner_user_id"`
 	// Skill inline-defines the agent used by the skill intent directly in
 	// config.yaml. When non-nil it takes precedence over SkillAgentID.
 	Skill *AIChatAgentConfig `yaml:"skill" json:"skill,omitempty"`

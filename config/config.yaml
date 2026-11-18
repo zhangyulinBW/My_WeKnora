@@ -147,6 +147,10 @@ ai_chat:
   search_agent_id: "f8058b6c-cdbc-4745-b683-99a5ff5dffde"
   # 搜索开关：true 时 largeTable 页面走结构化搜索条件生成；false 时全部回退流式问答
   search_enabled: true
+  # 会话归属绑定：填 Web 用户（users.id）后，ai_chat 会话归属该用户，
+  # 官方 UI 会话列表即可见这些对话（含 ai_chat_payload 结构化载荷回放）；
+  # 留空保持 API key 主体作用域（Web 端不可见）。用户须属于同一租户。
+  session_owner_user_id: "6db4ac86-59fe-4d3f-9924-d22f5b884dab"
   # 签核草案生成智能体 ID（其 system_prompt 承载流程签审文档 3 的生成规则，
   # 参考全文见 internal/handler/aichat/APPROVAL_PROMPT.md）；留空则回退到下方
   # approval: 内联定义，再回退到 agent_id

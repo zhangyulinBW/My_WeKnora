@@ -5173,6 +5173,7 @@ export default {
     refreshSuggestedQuestions: '換一批',
     thinking: '思考中...',
     thinkingAlt: '正在思考',
+    aiStructuredData: 'AI 結構化資料',
     conversationTime: {
       today: '今天 {time}',
       yesterday: '昨天 {time}',
