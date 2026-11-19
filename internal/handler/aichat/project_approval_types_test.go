@@ -359,3 +359,45 @@ func TestRowSerializationPreservesEmpties(t *testing.T) {
 		t.Fatalf("comments properties 应保留空对象而非 nil")
 	}
 }
+
+// TestRepairDeletedPreviousAction 验证删除行 previousAction 兜底：模型漏传时
+// 按输入基线补回删除前状态（""、update，基线已待删除行恢复原 previousAction）。
+func TestRepairDeletedPreviousAction(t *testing.T) {
+	base := mustProjectForm(t, `{
+		"operation": "report",
+		"actualStart": "",
+		"percentComplete": null,
+		"checkedTaskIds": [],
+		"tasks": [],
+		"records": [
+			{"id": "R1", "clientId": "c1", "ownerIdentityId": "O1", "action": "", "dateFrom": "2025-03-02", "dateTo": "2025-10-19", "hours": 34, "properties": {}},
+			{"id": "R2", "clientId": "c2", "ownerIdentityId": "O1", "action": "update", "dateFrom": "2025-03-02", "dateTo": "2025-10-19", "hours": 34, "properties": {}},
+			{"id": "R3", "clientId": "c3", "ownerIdentityId": "O1", "action": "delete", "previousAction": "update", "dateFrom": "2025-03-02", "dateTo": "2025-10-19", "hours": 34, "properties": {}}
+		],
+		"deliverables": [],
+		"comments": [
+			{"id": "C1", "clientId": "c4", "ownerIdentityId": "O1", "action": "update", "date": "2025-11-14", "text": "x", "properties": {}}
+		]
+	}`)
+	// 模型输出删除行，故意不写 previousAction（旧行为），后端应兜底补齐。
+	model := &projectApprovalModelForm{
+		Records: []ProjectRecordRow{
+			{ID: "R1", ClientID: "c1", OwnerIdentityID: "O1", Action: "delete", DateFrom: "2025-03-02", DateTo: "2025-10-19", Hours: 34},
+			{ID: "R2", ClientID: "c2", OwnerIdentityID: "O1", Action: "delete", DateFrom: "2025-03-02", DateTo: "2025-10-19", Hours: 34},
+			{ID: "R3", ClientID: "c3", OwnerIdentityID: "O1", Action: "delete", DateFrom: "2025-03-02", DateTo: "2025-10-19", Hours: 34},
+		},
+		Comments: []ProjectCommentRow{
+			{ID: "C1", ClientID: "c4", OwnerIdentityID: "O1", Action: "delete", Date: "2025-11-14", Text: "x"},
+		},
+	}
+	out := mergeProjectApprovalForm(model, base)
+	want := map[string]string{"R1": "", "R2": "update", "R3": "update"}
+	for _, r := range out.Records {
+		if r.PreviousAction != want[string(r.ID)] {
+			t.Fatalf("record %s previousAction = %q, want %q", r.ID, r.PreviousAction, want[string(r.ID)])
+		}
+	}
+	if out.Comments[0].PreviousAction != "update" {
+		t.Fatalf("comment C1 previousAction = %q, want update", out.Comments[0].PreviousAction)
+	}
+}

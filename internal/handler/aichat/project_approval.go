@@ -222,7 +222,66 @@ func mergeProjectApprovalForm(model *projectApprovalModelForm, baseline *Project
 		}
 		// 工作产出：忽略模型输出（结构中不存在该键），始终保留基线数组。
 	}
+	// previousAction 兜底：模型删除已有行时若漏传 previousAction，从输入基线
+	// 同 ID 行补回删除前状态（优先基线 previousAction，为空时取基线 action
+	// 原值）；基线中已有待删除行也借此恢复其原 previousAction。工作产出为
+	// RawMessage 原样回传，无需处理。
+	repairDeletedPreviousAction(out, baseline)
 	return out.normalize()
+}
+
+// repairDeletedPreviousAction 补齐删除行缺失的 previousAction（协议回传规则）：
+// action 为 "delete" 且 previousAction 为空的行，按输入基线同 ID 行推断删除前
+// 状态——基线行已有 previousAction 则原样恢复（基线中已有的待删除行），否则
+// 取基线行的 action 原值（"" 或 "update"）。基线中不存在对应行的不补，交给
+// 校验流程处理。只处理工作记录与工作说明两个模块：工作任务行没有
+// previousAction，工作产出由前端维护、RawMessage 原样回传。
+func repairDeletedPreviousAction(out, baseline *ProjectApprovalForm) {
+	if baseline == nil || out == nil {
+		return
+	}
+	baseRecords := make(map[string]ProjectRecordRow, len(baseline.Records))
+	for _, r := range baseline.Records {
+		if r.ID != "" {
+			baseRecords[string(r.ID)] = r
+		}
+	}
+	for i := range out.Records {
+		row := &out.Records[i]
+		if row.Action != "delete" || row.PreviousAction != "" {
+			continue
+		}
+		// 补齐优先级：基线行已有 previousAction（前端标记过删除）→ 原样恢复；
+		// 基线行仍非 delete → 本轮新删除，previousAction 取基线 action 原值
+		// （"" 或 "update"）；基线待删除行且 previousAction 为空 → 保持 ""
+		// （前端合法标记，不臆造）。
+		if base, ok := baseRecords[string(row.ID)]; ok {
+			if base.PreviousAction != "" {
+				row.PreviousAction = base.PreviousAction
+			} else if base.Action != "delete" {
+				row.PreviousAction = base.Action
+			}
+		}
+	}
+	baseComments := make(map[string]ProjectCommentRow, len(baseline.Comments))
+	for _, c := range baseline.Comments {
+		if c.ID != "" {
+			baseComments[string(c.ID)] = c
+		}
+	}
+	for i := range out.Comments {
+		row := &out.Comments[i]
+		if row.Action != "delete" || row.PreviousAction != "" {
+			continue
+		}
+		if base, ok := baseComments[string(row.ID)]; ok {
+			if base.PreviousAction != "" {
+				row.PreviousAction = base.PreviousAction
+			} else if base.Action != "delete" {
+				row.PreviousAction = base.Action
+			}
+		}
+	}
 }
 
 // assembleProjectApprovalDraft 用后端组装的标识（draftId/revision/status/
