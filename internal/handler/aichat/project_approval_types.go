@@ -217,8 +217,8 @@ type ProjectTaskRow struct {
 	Label           string                 `json:"label"`
 	PercentComplete *flexibleInt           `json:"percentComplete"`
 	DueDate         flexibleString         `json:"dueDate"`
-	Properties      map[string]interface{} `json:"properties,omitempty"`
-	Action          string                 `json:"action,omitempty"`
+	Properties      map[string]interface{} `json:"properties"`
+	Action          string                 `json:"action"`
 }
 
 // ProjectRecordRow 是表单里的一行工作记录。既有行保留真实 id、clientId 与
@@ -228,12 +228,12 @@ type ProjectRecordRow struct {
 	ID              flexibleString         `json:"id"`
 	ClientID        flexibleString         `json:"clientId"`
 	OwnerIdentityID flexibleString         `json:"ownerIdentityId"`
-	Action          string                 `json:"action,omitempty"`
-	PreviousAction  string                 `json:"previousAction,omitempty"`
+	Action          string                 `json:"action"`
+	PreviousAction  string                 `json:"previousAction"`
 	DateFrom        flexibleString         `json:"dateFrom"`
 	DateTo          flexibleString         `json:"dateTo"`
 	Hours           flexibleFloat          `json:"hours"`
-	Properties      map[string]interface{} `json:"properties,omitempty"`
+	Properties      map[string]interface{} `json:"properties"`
 }
 
 // ProjectCommentRow 是表单里的一行工作说明，行身份规则与工作记录一致。
@@ -242,11 +242,11 @@ type ProjectCommentRow struct {
 	ID              flexibleString         `json:"id"`
 	ClientID        flexibleString         `json:"clientId"`
 	OwnerIdentityID flexibleString         `json:"ownerIdentityId"`
-	Action          string                 `json:"action,omitempty"`
-	PreviousAction  string                 `json:"previousAction,omitempty"`
+	Action          string                 `json:"action"`
+	PreviousAction  string                 `json:"previousAction"`
 	Date            flexibleString         `json:"date"`
 	Text            string                 `json:"text"`
-	Properties      map[string]interface{} `json:"properties,omitempty"`
+	Properties      map[string]interface{} `json:"properties"`
 }
 
 // normalize 保证五个集合字段为非 nil 空切片（序列化为 [] 而非 null），
@@ -268,6 +268,21 @@ func (f *ProjectApprovalForm) normalize() *ProjectApprovalForm {
 	}
 	if f.Comments == nil {
 		f.Comments = []ProjectCommentRow{}
+	}
+	for i := range f.Tasks {
+		if f.Tasks[i].Properties == nil {
+			f.Tasks[i].Properties = map[string]interface{}{}
+		}
+	}
+	for i := range f.Records {
+		if f.Records[i].Properties == nil {
+			f.Records[i].Properties = map[string]interface{}{}
+		}
+	}
+	for i := range f.Comments {
+		if f.Comments[i].Properties == nil {
+			f.Comments[i].Properties = map[string]interface{}{}
+		}
 	}
 	if f.PercentComplete != nil {
 		if *f.PercentComplete < 0 {

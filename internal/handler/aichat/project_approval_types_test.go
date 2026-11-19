@@ -322,3 +322,40 @@ func TestFlexibleParsingRealShapes(t *testing.T) {
 		t.Fatalf("comments = %+v, want 1 行且 properties 保留", form.Comments)
 	}
 }
+
+// TestRowSerializationPreservesEmpties 验证序列化保真：action/previousAction
+// 空字符串、properties 空对象在输出中保留，不因 omitempty 被丢弃。
+func TestRowSerializationPreservesEmpties(t *testing.T) {
+	base := mustProjectForm(t, `{
+		"operation": "report",
+		"actualStart": "",
+		"percentComplete": null,
+		"checkedTaskIds": [],
+		"tasks": [{"id": "T1", "label": "", "percentComplete": null, "dueDate": "", "properties": {"comments": null}, "action": ""}],
+		"records": [{"id": "R1", "clientId": "c1", "ownerIdentityId": "O1", "action": "", "previousAction": "", "dateFrom": "", "dateTo": "", "hours": 0, "properties": {}}],
+		"deliverables": [],
+		"comments": [{"id": "C1", "clientId": "c2", "ownerIdentityId": "O1", "action": "delete", "previousAction": "", "date": "2025-11-14", "text": "x", "properties": {}}]
+	}`)
+	out := mergeProjectApprovalForm(&projectApprovalModelForm{}, base)
+	b, _ := json.Marshal(out)
+	s := string(b)
+	for _, want := range []string{`"action":""`, `"previousAction":""`, `"properties":{}`} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("序列化缺少 %s：%s", want, s)
+		}
+	}
+	if strings.Contains(s, `"properties": null`) {
+		t.Fatalf("properties 不应输出 null：%s", s)
+	}
+	// 未改动行通过合并后应完整保留 action 原值与 properties 空对象。
+	var roundtrip ProjectApprovalForm
+	if err := json.Unmarshal(b, &roundtrip); err != nil {
+		t.Fatalf("roundtrip unmarshal: %v", err)
+	}
+	if len(roundtrip.Comments) != 1 || roundtrip.Comments[0].Action != "delete" || roundtrip.Comments[0].PreviousAction != "" {
+		t.Fatalf("comments roundtrip = %+v, want delete + previousAction 空串保留", roundtrip.Comments)
+	}
+	if roundtrip.Comments[0].Properties == nil {
+		t.Fatalf("comments properties 应保留空对象而非 nil")
+	}
+}
