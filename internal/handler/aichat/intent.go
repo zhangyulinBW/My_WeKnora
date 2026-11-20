@@ -198,9 +198,12 @@ func (h *AIChatHandler) handleMessage(
 
 	// 携带附件/图片的消息默认走 normal：结构化搜索面向表格筛选，附件内容
 	// 对条件生成没有意义；且「仅附件无文本」的消息也无法做意图分类。
-	// 唯一例外是下方的 skill 兜底：Excel 附件 + 转换诉求会覆盖为 skill。
+	// 两个例外：下方 skill 兜底（Excel 附件 + 转换诉求覆盖为 skill）；
+	// projectApproval 页面（项目任务汇报智能体支持图片/附件，如贴截图说明
+	// 修改点）——带附件的回报请求仍做意图分类，命中 project_approval 时附件
+	// 与图片随 QARequest 注入汇报流程。
 	intent := IntentNormal
-	if !req.hasUploads {
+	if !req.hasUploads || (req.Page != nil && req.Page.PageType == PageTypeProjectApproval) {
 		var err error
 		intent, err = h.classifyIntent(ctx, req.Message, req.Page, agent)
 		if err != nil {

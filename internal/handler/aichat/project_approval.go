@@ -377,7 +377,9 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 		return
 	}
 
-	// 持久化用户消息，保证会话历史完整（汇报意图不携带附件，见 handleMessage）。
+	// 持久化用户消息，保证会话历史完整。projectApproval 页面的汇报请求允许
+	// 携带图片/附件（见 intent.go 的路由例外），随用户消息持久化，多轮历史
+	// 构建器可重新拼进上下文。
 	if _, err := h.messageService.CreateMessage(ctx, &types.Message{
 		SessionID:   session.ID,
 		Role:        "user",
@@ -385,6 +387,8 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 		RequestID:   req.RequestID,
 		IsCompleted: true,
 		CreatedAt:   time.Now(),
+		Images:      req.processedImages,
+		Attachments: req.processedAttachments,
 	}); err != nil {
 		h.writeEvent(c, h.errorEvent(req, "failed to persist user message: "+err.Error(), AIErrorCodeProjectApprovalDraft))
 		return
@@ -429,7 +433,12 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 		CustomAgent:        projectAgent,
 		SummaryModelID:     qaModelID,
 		WebSearchEnabled:   projectAgent.Config.WebSearchEnabled,
-		Metadata:           metadata,
+		// 附件/图片注入（同 normal 流程）：文档内容由 AgentQA 拼进 query；
+		// 图片按模型视觉能力直传或以 VLM 描述降级。
+		Attachments:      req.processedAttachments,
+		ImageURLs:        req.imageURLs,
+		ImageDescription: req.imageDescription,
+		Metadata:         metadata,
 	}
 	logger.Infof(ctx, "[ai-chat] project approval draft via AgentQA: agent=%s model=%s addedTasks=%d editingDrafts=%d",
 		projectAgent.ID, projectAgent.Config.ModelID, len(tasks.tasks), tasks.editingCount())
