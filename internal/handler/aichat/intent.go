@@ -203,7 +203,7 @@ func (h *AIChatHandler) handleMessage(
 	// 修改点）——带附件的回报请求仍做意图分类，命中 project_approval 时附件
 	// 与图片随 QARequest 注入汇报流程。
 	intent := IntentNormal
-	if !req.hasUploads || (req.Page != nil && req.Page.PageType == PageTypeProjectApproval) {
+	if !req.hasUploads || (req.Page != nil && req.Page.PageType == PageTypeProjectApproval) || rawPayloadPresent(req.ProjectTaskItemData) {
 		var err error
 		intent, err = h.classifyIntent(ctx, req.Message, req.Page, agent)
 		if err != nil {
@@ -382,15 +382,19 @@ func (h *AIChatHandler) shouldSkill(ctx context.Context, req *AIChatRequest, ten
 	return h.config != nil && h.config.AIChat != nil && h.config.AIChat.SkillEnabled
 }
 
-// shouldProjectApprove 判断当前请求是否应走项目任务汇报流程：
-// 仅当 config 开启项目签审开关、且页面类型为 projectApproval 时返回 true。
+// shouldProjectApprove 判断当前请求是否应走项目任务汇报流程：config 开启
+// 项目签审开关，且页面类型为 projectApproval，或携带顶层 projectTask_itemData
+// （其他页面类型下的项目任务汇报，数据经 projectTask_itemData 提供）。
 // 页面优先取当前请求的 page，未携带时回退到 start 上下文里的 page。
 func (h *AIChatHandler) shouldProjectApprove(ctx context.Context, req *AIChatRequest, tenantID uint64) bool {
 	if h.config == nil || h.config.AIChat == nil || !h.config.AIChat.ProjectApprovalEnabled {
 		return false
 	}
 	page := h.gatePage(ctx, req, tenantID)
-	return page != nil && page.PageType == PageTypeProjectApproval
+	if page != nil && page.PageType == PageTypeProjectApproval {
+		return true
+	}
+	return rawPayloadPresent(req.ProjectTaskItemData)
 }
 
 // shouldProjectApprovalSearch 判断当前请求是否应走项目任务筛选流程：

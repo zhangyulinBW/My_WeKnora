@@ -287,13 +287,15 @@ func repairDeletedPreviousAction(out, baseline *ProjectApprovalForm) {
 // assembleProjectApprovalDraft 用后端组装的标识（draftId/revision/status/
 // 绑定）包裹合并后的 form。同一草案优化沿用 draftId 且 revision 递增；新实例
 // revision 为 1。
-func assembleProjectApprovalDraft(modelDraft projectApprovalModelDraft, task *projectTaskContext) *ProjectApprovalDraft {
+func assembleProjectApprovalDraft(modelDraft projectApprovalModelDraft, task *projectTaskContext, generated []json.RawMessage) *ProjectApprovalDraft {
+	form := mergeProjectApprovalForm(modelDraft.Form, projectTaskInputForm(task))
+	appendGeneratedDeliverables(form, generated)
 	d := &ProjectApprovalDraft{
 		ActivityID:         flexibleString(task.binding.ActivityID),
 		ReporterIdentityID: flexibleString(task.binding.ReporterIdentityID),
 		AssignmentID:       task.binding.AssignmentID,
 		Status:             ProjectApprovalStatusEditing,
-		Form:               mergeProjectApprovalForm(modelDraft.Form, projectTaskInputForm(task)),
+		Form:               form,
 	}
 	if task.inputDraft != nil && task.inputDraft.DraftID != "" {
 		d.DraftID = task.inputDraft.DraftID
@@ -309,14 +311,15 @@ func assembleProjectApprovalDraft(modelDraft projectApprovalModelDraft, task *pr
 // 的任务上下文，沿用该笔 editing 输入草案的 draftId（递增 revision）或创建新
 // 实例（revision 1）。绑定不在已添加集合中的草案已被
 // validateProjectApprovalDrafts 拦截，此处防御性跳过。
-func assembleProjectApprovalDrafts(modelDrafts []projectApprovalModelDraft, tasks *projectTaskSet) []*ProjectApprovalDraft {
+func assembleProjectApprovalDrafts(modelDrafts []projectApprovalModelDraft, tasks *projectTaskSet, additionalItems, singleDataItem json.RawMessage) []*ProjectApprovalDraft {
 	drafts := make([]*ProjectApprovalDraft, 0, len(modelDrafts))
 	for _, md := range modelDrafts {
 		task := tasks.lookup(md.ActivityID, md.ReporterIdentityID)
 		if task == nil {
 			continue
 		}
-		drafts = append(drafts, assembleProjectApprovalDraft(md, task))
+		generated := buildGeneratedDeliverables(additionalItems, singleDataItem, task.binding.ReporterIdentityID)
+		drafts = append(drafts, assembleProjectApprovalDraft(md, task, generated))
 	}
 	return drafts
 }
@@ -349,7 +352,7 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 
 	// 动态字段同步（整体替换语义）：携带新值时合并落库，省略时沿用旧值。
 	h.syncProjectApprovalContext(ctx, session, req)
-	if len(req.ItemData) == 0 || len(req.ApprovalTaskIndex) == 0 || len(req.AdditionalItems) == 0 {
+	if len(req.ItemData) == 0 || len(req.ApprovalTaskIndex) == 0 || len(req.AdditionalItems) == 0 || len(req.ProjectTaskItemData) == 0 {
 		if ac := h.loadProjectApprovalContext(ctx, session.ID); ac != nil {
 			if len(req.ItemData) == 0 {
 				req.ItemData = ac.ItemData
@@ -359,6 +362,9 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 			}
 			if len(req.AdditionalItems) == 0 {
 				req.AdditionalItems = ac.AdditionalItems
+			}
+			if len(req.ProjectTaskItemData) == 0 {
+				req.ProjectTaskItemData = ac.ProjectTaskItemData
 			}
 		}
 	}
@@ -370,8 +376,24 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 		}
 	}
 
+	// 数据源：携带顶层 projectTask_itemData 时（其他页面类型）以它为准，
+	// 否则沿用 itemData（projectApproval 页面）。项目任务汇报的产出资料
+	// 生成（AdditionalItems / singleData 当前单 → 产出行）只在
+	// projectTask_itemData 场景启用，projectApproval 页面维持前端维护产出。
+	projectTaskData := rawPayloadPresent(req.ProjectTaskItemData)
+	dataRaw := req.ItemData
+	if projectTaskData {
+		dataRaw = req.ProjectTaskItemData
+	}
+
+	// singleData 页面：当前单作为产出候选交给后端生成产出行。
+	var singleDataItem json.RawMessage
+	if page != nil && page.PageType == "singleData" && rawPayloadPresent(req.ItemData) {
+		singleDataItem = req.ItemData
+	}
+
 	// itemData 结构无效属于数据错误，不能当「没有必填项」处理。
-	data, err := parseProjectApprovalData(req.ItemData)
+	data, err := parseProjectApprovalData(dataRaw)
 	if err != nil {
 		h.writeEvent(c, h.errorEvent(req, "invalid itemData payload: "+err.Error(), AIErrorCodeProjectApprovalDraft))
 		return
@@ -397,7 +419,7 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 	// 绑定与输入事实：逐笔遍历已添加活动 -> 逐份回报身份成笔 -> 各自的
 	// editing 草案（本轮人工编辑的完整事实）。
 	tasks := buildProjectTaskSet(data)
-	metadata := buildProjectApprovalMetadata(page, req.ApprovalTaskIndex, req.ItemData, req.AdditionalItems, tasks)
+	metadata := buildProjectApprovalMetadata(page, req.ApprovalTaskIndex, dataRaw, req.AdditionalItems, singleDataItem, tasks)
 
 	// 与签核草稿流一致：优先使用项目签审 agent 自己配置的模型，
 	// ai_chat.model_id 只在其未声明模型时兜底（经 QARequest.SummaryModelID）。
@@ -455,6 +477,8 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 		page:            page,
 		itemData:        req.ItemData,
 		additionalItems: req.AdditionalItems,
+		projectTaskData: projectTaskData,
+		singleDataItem:  singleDataItem,
 		tasks:           tasks,
 	})
 	translator.subscribe(bus)
@@ -488,6 +512,7 @@ func buildProjectApprovalMetadata(
 	approvalTaskIndex json.RawMessage,
 	itemData json.RawMessage,
 	additionalItems json.RawMessage,
+	pageItem json.RawMessage,
 	tasks *projectTaskSet,
 ) types.JSON {
 	activeTasks := make([]*ProjectTaskBinding, 0, len(tasks.tasks))
@@ -503,6 +528,7 @@ func buildProjectApprovalMetadata(
 		ApprovalTaskIndex json.RawMessage         `json:"approvalTaskIndex,omitempty"`
 		ItemData          json.RawMessage         `json:"itemData,omitempty"`
 		AdditionalItems   json.RawMessage         `json:"additionalItems,omitempty"`
+		PageItem          json.RawMessage         `json:"pageItem,omitempty"`
 		ActiveTasks       []*ProjectTaskBinding   `json:"activeTasks,omitempty"`
 		EditingDrafts     []*ProjectApprovalDraft `json:"editingDrafts,omitempty"`
 	}{
@@ -510,6 +536,7 @@ func buildProjectApprovalMetadata(
 		ApprovalTaskIndex: approvalTaskIndex,
 		ItemData:          itemData,
 		AdditionalItems:   additionalItems,
+		PageItem:          pageItem,
 		ActiveTasks:       activeTasks,
 		EditingDrafts:     editingDrafts,
 	}
@@ -527,7 +554,9 @@ type projectApprovalDraftDeps struct {
 	lang            string
 	page            *AIPageContext  // 页面（推荐问题生成上下文）
 	itemData        json.RawMessage // itemData 原文（推荐问题生成上下文）
-	additionalItems json.RawMessage // 额外资讯（推荐问题生成上下文）
+	additionalItems json.RawMessage // 额外资讯（推荐问题上下文；projectTaskData 时兼作产出资料）
+	projectTaskData bool            // 本轮数据源为顶层 projectTask_itemData（其他页面场景）
+	singleDataItem  json.RawMessage // singleData 页面当前单（产出候选）
 	tasks           *projectTaskSet // 全部已添加任务的输入事实；空集合表示未添加任务
 }
 
@@ -652,7 +681,12 @@ func (t *projectApprovalDraftTranslator) subscribe(bus *event.EventBus) {
 		// revision 或新建实例；drafts 为空表示纯正文回答。
 		var drafts []*ProjectApprovalDraft
 		if len(problems) == 0 {
-			drafts = assembleProjectApprovalDrafts(result.Drafts, t.deps.tasks)
+			var generatedItems, generatedSingle json.RawMessage
+			if t.deps.projectTaskData {
+				generatedItems = t.deps.additionalItems
+				generatedSingle = t.deps.singleDataItem
+			}
+			drafts = assembleProjectApprovalDrafts(result.Drafts, t.deps.tasks, generatedItems, generatedSingle)
 		}
 
 		// 落库助手消息只存正文纯文本：envelope JSON 仅在事件里交付（同签核

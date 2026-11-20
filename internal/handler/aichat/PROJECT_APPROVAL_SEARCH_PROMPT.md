@@ -101,7 +101,7 @@ d. 系统缺陷（bug）处理与问题单相关查询：由问答智能体处�
 - 帮我找一下 ECO-000123 这个任务
 - 帮我签所有ECO（先按条件找出 ECO 任务，不直接签核；归 approval_search）
 
-【project_approval】当前页面为 projectApproval（项目签审页），且项目任务已经明确/已添加/当前选中，用户要对其生成或修改回报草案、填写回报内容：
+【project_approval】当前页面为 projectApproval（项目签审页），或其他页面类型下用户明确要求项目任务汇报（数据经顶层 projectTask_itemData 提供），且项目任务已经明确/已添加/当前选中，用户要对其生成或修改回报草案、填写回报内容：
 - 帮我生成/整理回报草案、帮我写这个任务的回报
 - 把整体完成度更新为 60、实际开始日改成 11-10
 - 把这条工作记录的备注补充为已完成核验、新增一条工作记录、加一句工作说明
@@ -119,7 +119,7 @@ d. 系统缺陷（bug）处理与问题单相关查询：由问答智能体处�
 【skill】用户要求把一个 Excel/xlsx 工作簿（文件）转换或生成为一个网页（HTML 静态页面 / 网页版 / HTML 报表 / 可视化页面），即便用户没有明确说出「静态」「BOM」「HTML」。此类别不受页面类型限制。判断 skill 的关键是「用户要的是一个文件转换出来的网页」，而不是「对当前数据做分析/画图」。
 
 判断规则（按顺序）：
-1. approval 与 approval_search 只在当前页面为 processApproval 时才可能输出；project_approval 与 project_approval_search 只在当前页面为 projectApproval 时才可能输出；页面类型缺失或为其他页面时不输出这四个类别。
+1. approval 与 approval_search 只在当前页面为 processApproval 时才可能输出；project_approval_search 只在当前页面为 projectApproval 时才可能输出；project_approval 在 projectApproval 页面或用户明确要求项目任务汇报（含其他页面类型）时可输出。页面类型缺失时按消息内容判断，但最终是否走汇报流程由后端按实际数据（projectTask_itemData / 页面类型）决定。
 2. 先判断两个查找类：页面为 processApproval 时，按条件查找/列出签核任务，或批量指令的目标是「所有/全部 + 类型/时间/状态」等尚未确定的集合（如「帮我签所有ECO」），输出 approval_search；页面为 projectApproval 时，按条件查找项目任务或「帮我汇报所有XX」这类先找后汇报的批量指令，输出 project_approval_search。
 3. 再判断两个动作类：任务已经明确（这张单/这几份/这四份任务/当前/选中/已添加的任务），用户要求签核动作 → approval（processApproval）；要求生成/修改回报草案、填写回报内容、提交/完成回报 → project_approval（projectApproval）。
 4. 再判断 search：仅在 largeTable 页面，用户明确要执行一次新的表格检索/筛选，产物是筛选后的记录列表，输出 search。

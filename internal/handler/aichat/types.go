@@ -39,6 +39,10 @@ type AIChatRequest struct {
 	// ApprovalTaskIndex 是 processApproval 页的扁平任务索引（整体替换语义）。
 	// 仅在该页面类型下使用，其他页面不携带。
 	ApprovalTaskIndex json.RawMessage `json:"approvalTaskIndex,omitempty"`
+	// ProjectTaskItemData 是 projectApproval 之外页面类型下项目任务汇报的
+	// itemData 载荷（四数组结构，与 message 同层级）。存在时汇报流程以它为
+	// 数据源，优先于 itemData；projectApproval 页面不携带，沿用 itemData。
+	ProjectTaskItemData json.RawMessage `json:"projectTask_itemData,omitempty"`
 
 	// ModelID 是本次请求指定的对话模型 ID（来自 GET /api/v1/models 中
 	// type 为 KnowledgeQA 的模型）。空值时不指定，回退到各路径自己的

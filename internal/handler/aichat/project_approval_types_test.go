@@ -216,7 +216,7 @@ func TestAssembleProjectApprovalDraft(t *testing.T) {
 	tasks := buildProjectTaskSet(data)
 	d := assembleProjectApprovalDraft(projectApprovalModelDraft{
 		ActivityID: "A1", ReporterIdentityID: "R1", Form: &projectApprovalModelForm{},
-	}, tasks.lookup("A1", "R1"))
+	}, tasks.lookup("A1", "R1"), nil)
 	if d.DraftID != "D1" || d.Revision != 3 {
 		t.Fatalf("draft = %s rev %d, want D1 rev 3", d.DraftID, d.Revision)
 	}
@@ -229,7 +229,7 @@ func TestAssembleProjectApprovalDraft(t *testing.T) {
 	// 新实例
 	nd := assembleProjectApprovalDraft(projectApprovalModelDraft{
 		ActivityID: "A1", ReporterIdentityID: "R1", Form: &projectApprovalModelForm{},
-	}, &projectTaskContext{binding: ProjectTaskBinding{ActivityID: "A1", ReporterIdentityID: "R1"}})
+	}, &projectTaskContext{binding: ProjectTaskBinding{ActivityID: "A1", ReporterIdentityID: "R1"}}, nil)
 	if nd.Revision != 1 || nd.DraftID == "" || nd.DraftID == "D1" {
 		t.Fatalf("new draft = %s rev %d, want 新 ID rev 1", nd.DraftID, nd.Revision)
 	}
@@ -399,5 +399,66 @@ func TestRepairDeletedPreviousAction(t *testing.T) {
 	}
 	if out.Comments[0].PreviousAction != "update" {
 		t.Fatalf("comment C1 previousAction = %q, want update", out.Comments[0].PreviousAction)
+	}
+}
+
+// TestBuildGeneratedDeliverables 验证产出资料转行：数组元素映射、无 id 跳过、
+// 单对象兼容、singleData 当前单、raw 原样保留。
+func TestBuildGeneratedDeliverables(t *testing.T) {
+	items := json.RawMessage(`[
+		{"id": "ITM1", "label": "需求规格说明书", "itemType": "Document", "itemTypeId": "IT_DOC", "raw_extra": 1},
+		{"id": {"#text": "ITM2"}, "keyed_name": "测试文档2", "@aras.type": "Document", "@aras.typeId": "IT_DOC"},
+		{"label": "没有ID的元素"}
+	]`)
+	single := json.RawMessage(`{"@aras.id": "ITM9", "@aras.keyed_name": "当前单文档", "@aras.type": "Document", "@aras.typeId": "IT_DOC", "extra": {"k": "v"}}`)
+	rows := buildGeneratedDeliverables(items, single, "OWNER1")
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3（无 id 元素跳过）", len(rows))
+	}
+	checks := make([]map[string]interface{}, 0, len(rows))
+	for _, raw := range rows {
+		var m map[string]interface{}
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("row unmarshal: %v", err)
+		}
+		checks = append(checks, m)
+	}
+	r0 := checks[0]
+	if r0["relatedId"] != "ITM1" || r0["name"] != "需求规格说明书" || r0["relatedType"] != "Document" || r0["relatedTypeId"] != "IT_DOC" {
+		t.Fatalf("row0 = %v", r0)
+	}
+	if r0["action"] != "add" || r0["id"] != "" || r0["clientId"] == "" || r0["ownerIdentityId"] != "OWNER1" {
+		t.Fatalf("row0 行身份 = %v, want add/空id/唯一clientId/OWNER1", r0)
+	}
+	if _, ok := r0["raw"].(map[string]interface{}); !ok {
+		t.Fatalf("row0 raw 应原样保留对象，got %v", r0["raw"])
+	}
+	if checks[1]["relatedId"] != "ITM2" {
+		t.Fatalf("row1 对象引用 id 未解析：%v", checks[1])
+	}
+	if checks[2]["relatedId"] != "ITM9" || checks[2]["name"] != "当前单文档" {
+		t.Fatalf("row2 singleData 当前单映射错误：%v", checks[2])
+	}
+}
+
+// TestAppendGeneratedDeliverables 验证生成行追加与按 relatedId 去重。
+func TestAppendGeneratedDeliverables(t *testing.T) {
+	base := mustProjectForm(t, `{
+		"deliverables": [{"id": "REL1", "clientId": "c1", "relatedId": "ITM1", "action": ""}]
+	}`)
+	gen := buildGeneratedDeliverables(json.RawMessage(`[
+		{"id": "ITM1", "label": "重复物件"},
+		{"id": "ITM2", "label": "新物件"}
+	]`), nil, "OWNER1")
+	appendGeneratedDeliverables(base, gen)
+	if len(base.Deliverables) != 2 {
+		t.Fatalf("deliverables = %d, want 2（ITM1 与基线重复被跳过）", len(base.Deliverables))
+	}
+	var last map[string]interface{}
+	if err := json.Unmarshal(base.Deliverables[1], &last); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if last["relatedId"] != "ITM2" {
+		t.Fatalf("追加行 relatedId = %v, want ITM2", last["relatedId"])
 	}
 }

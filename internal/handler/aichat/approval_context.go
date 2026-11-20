@@ -22,6 +22,9 @@ const approvalContextRole = "approval_context"
 type approvalContext struct {
 	ApprovalTaskIndex json.RawMessage `json:"approvalTaskIndex,omitempty"`
 	ItemData          json.RawMessage `json:"itemData,omitempty"`
+	// ProjectTaskItemData 是其他页面类型下项目任务汇报的四数组载荷
+	// （projectTask_itemData），同样按整体替换语义同步。
+	ProjectTaskItemData json.RawMessage `json:"projectTask_itemData,omitempty"`
 	// AdditionalItems 是请求顶层与 itemData 同级的额外资讯（数组或 JSON），
 	// 同样按整体替换语义同步；与 itemData 五数组结构里的内层 additionalItems
 	// 子键无关。
@@ -44,7 +47,7 @@ func (h *AIChatHandler) syncApprovalContext(ctx context.Context, session *types.
 		return
 	}
 	// 各字段都未携带时不产生新消息，避免每轮对话重复追加相同状态。
-	if !rawPayloadPresent(req.ApprovalTaskIndex) && !rawPayloadPresent(req.ItemData) && !rawPayloadPresent(req.AdditionalItems) {
+	if !rawPayloadPresent(req.ApprovalTaskIndex) && !rawPayloadPresent(req.ItemData) && !rawPayloadPresent(req.AdditionalItems) && !rawPayloadPresent(req.ProjectTaskItemData) {
 		return
 	}
 	merged := mergeApprovalContext(h.loadApprovalContext(ctx, session.ID), req)
@@ -67,9 +70,10 @@ func (h *AIChatHandler) syncApprovalContext(ctx context.Context, session *types.
 // 两边都无载荷时返回零值。
 func mergeApprovalContext(old *approvalContext, req *AIChatRequest) approvalContext {
 	merged := approvalContext{
-		ApprovalTaskIndex: req.ApprovalTaskIndex,
-		ItemData:          req.ItemData,
-		AdditionalItems:   req.AdditionalItems,
+		ApprovalTaskIndex:   req.ApprovalTaskIndex,
+		ItemData:            req.ItemData,
+		AdditionalItems:     req.AdditionalItems,
+		ProjectTaskItemData: req.ProjectTaskItemData,
 	}
 	if old != nil {
 		if !rawPayloadPresent(merged.ApprovalTaskIndex) {
@@ -80,6 +84,9 @@ func mergeApprovalContext(old *approvalContext, req *AIChatRequest) approvalCont
 		}
 		if !rawPayloadPresent(merged.AdditionalItems) {
 			merged.AdditionalItems = old.AdditionalItems
+		}
+		if !rawPayloadPresent(merged.ProjectTaskItemData) {
+			merged.ProjectTaskItemData = old.ProjectTaskItemData
 		}
 	}
 	return merged
