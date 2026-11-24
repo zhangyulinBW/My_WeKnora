@@ -259,21 +259,30 @@ type AIChatEventPayload struct {
 	// Conditions / SearchBody 是 search 意图经硬校验后的条件草稿。
 	Conditions []AICondition   `json:"conditions,omitempty"`
 	SearchBody json.RawMessage `json:"searchBody,omitempty"`
-	// ApprovalDrafts 是 approval 意图后端组装后的签审草案（含 draftId/
-	// revision/status），自包含完整表单，可独立回放。
-	ApprovalDrafts []*ApprovalDraft `json:"approvalDrafts,omitempty"`
+	// ApprovalDrafts 是 approval / project_approval 意图后端组装后的草案数组，
+	// 与实时流使用同一个 approvalDrafts 键：流程签审为签审草案，项目汇报为
+	// 项目回报草案，前端按 eventType 判别结构。用 RawMessage 承载以兼容两种
+	// 结构，避免同结构重名 tag 被 encoding/json 静默丢弃。
+	ApprovalDrafts json.RawMessage `json:"approvalDrafts,omitempty"`
 	// SelectedTasks 是 approval_search 意图筛选出的任务绑定（activityId +
 	// assignmentId）。回放时前端按绑定在本地任务索引中定位，找不到需容错。
 	SelectedTasks []ApprovalTaskRef `json:"selectedTasks,omitempty"`
-	// ProjectApprovalDrafts 是 project_approval 意图后端组装后的项目回报
-	// 草案。键名与 ApprovalDrafts 不同（projectApprovalDrafts）：encoding/json
-	// 会静默丢弃同结构中的重名 tag 字段，前端按 eventType 判别读取。
-	ProjectApprovalDrafts []*ProjectApprovalDraft `json:"projectApprovalDrafts,omitempty"`
 	// ProjectSelectedTasks 是 project_approval_search 意图筛选出的项目任务
 	// 绑定（只含 activityId）。回放时前端按绑定在本地任务索引中定位。
 	ProjectSelectedTasks []ProjectTaskRef `json:"projectSelectedTasks,omitempty"`
 	// Suggestions 是本轮推荐问题，与终止事件携带的一致。
 	Suggestions []AISuggestionItem `json:"suggestions,omitempty"`
+}
+
+// marshalDraftsField 把草案数组序列化为载荷里的 approvalDrafts 值。两类意图
+// （流程签审 / 项目汇报）草案结构不同但共用该键；nil 或序列化失败返回 nil
+// （字段省略），空切片输出 []。历史回放与实时流因此使用同一键名。
+func marshalDraftsField(drafts interface{}) json.RawMessage {
+	b, err := json.Marshal(drafts)
+	if err != nil || string(b) == "null" {
+		return nil
+	}
+	return json.RawMessage(b)
 }
 
 // marshalAIChatEventPayload 把终止事件载荷序列化为可落库的 types.JSON。

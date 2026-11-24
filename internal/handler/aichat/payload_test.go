@@ -162,3 +162,39 @@ func TestSearchDraftTranslatorPersistsPayload(t *testing.T) {
 		t.Fatalf("payload update must keep content, got %q", msgSvc.updated[1].Content)
 	}
 }
+
+// TestProjectApprovalPayloadUsesApprovalDraftsKey 验证项目汇报终止事件的落库
+// 载荷与实时流使用同一个 approvalDrafts 键（结构为项目回报草案），不再使用
+// 独立的 projectApprovalDrafts 键——否则历史回放按 approvalDrafts 渲染会变空。
+func TestProjectApprovalPayloadUsesApprovalDraftsKey(t *testing.T) {
+	p := &AIChatEventPayload{
+		Intent:    string(IntentProjectApproval),
+		EventType: AIEventProjectApprovalDraft,
+		ApprovalDrafts: marshalDraftsField([]*ProjectApprovalDraft{{
+			DraftID:            "D1",
+			Revision:           3,
+			ActivityID:         "ACT-1",
+			ReporterIdentityID: "R-1",
+			Status:             ProjectApprovalStatusEditing,
+		}}),
+	}
+	b := marshalAIChatEventPayload(p)
+	if b == nil {
+		t.Fatal("payload should marshal")
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if _, ok := m["projectApprovalDrafts"]; ok {
+		t.Fatalf("载荷不应再使用 projectApprovalDrafts 键: %s", b)
+	}
+	arr, ok := m["approvalDrafts"].([]interface{})
+	if !ok || len(arr) != 1 {
+		t.Fatalf("approvalDrafts 缺失或长度不对: %s", b)
+	}
+	d := arr[0].(map[string]interface{})
+	if d["draftId"] != "D1" || d["activityId"] != "ACT-1" || d["status"] != "editing" {
+		t.Fatalf("草案结构不符: %v", d)
+	}
+}

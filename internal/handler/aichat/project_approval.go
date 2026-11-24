@@ -732,10 +732,10 @@ func (t *projectApprovalDraftTranslator) subscribe(bus *event.EventBus) {
 		// 正文纯文本不变），供官方历史接口回放草案卡片。放在契约校验与草案
 		// 组装之后，违约/错误轮次不会留下不可用草案的载荷。
 		t.asstMsg.AIStructuredPayload = marshalAIChatEventPayload(&AIChatEventPayload{
-			Intent:                string(IntentProjectApproval),
-			EventType:             AIEventProjectApprovalDraft,
-			ProjectApprovalDrafts: drafts,
-			Suggestions:           suggestions,
+			Intent:         string(IntentProjectApproval),
+			EventType:      AIEventProjectApprovalDraft,
+			ApprovalDrafts: marshalDraftsField(drafts),
+			Suggestions:    suggestions,
 		})
 		if err := t.h.messageService.UpdateMessage(updateCtx, t.asstMsg); err != nil {
 			logger.Warnf(ctx, "failed to persist ai chat payload for message %s: %v", t.asstMsg.ID, err)

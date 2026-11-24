@@ -547,7 +547,7 @@ func (t *approvalDraftTranslator) subscribe(bus *event.EventBus) {
 		t.asstMsg.AIStructuredPayload = marshalAIChatEventPayload(&AIChatEventPayload{
 			Intent:         string(IntentApproval),
 			EventType:      AIEventApprovalDraft,
-			ApprovalDrafts: drafts,
+			ApprovalDrafts: marshalDraftsField(drafts),
 			Suggestions:    suggestions,
 		})
 		if err := t.h.messageService.UpdateMessage(updateCtx, t.asstMsg); err != nil {
