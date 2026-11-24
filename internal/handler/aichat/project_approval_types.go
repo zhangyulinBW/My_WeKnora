@@ -14,7 +14,6 @@ package aichat
 
 import (
 	"encoding/json"
-	"fmt"
 	"strconv"
 	"strings"
 )
@@ -71,7 +70,9 @@ func (f *flexibleString) UnmarshalJSON(data []byte) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("flexibleString: unsupported value %s", trimmed)
+	// 其他异型值（数组等）按空值处理：单字段异常不应拖垮整条记录的解析。
+	*f = ""
+	return nil
 }
 
 // flexibleInt 兼容整数、浮点数与数字字符串（如 "60"）三种编码的整数；
@@ -102,7 +103,8 @@ func (f *flexibleInt) UnmarshalJSON(data []byte) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("flexibleInt: unsupported value %s", trimmed)
+	*f = 0
+	return nil
 }
 
 // flexibleFloat 兼容数字与数字字符串（如 "8.5"）两种编码的数值；
@@ -128,7 +130,8 @@ func (f *flexibleFloat) UnmarshalJSON(data []byte) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("flexibleFloat: unsupported value %s", trimmed)
+	*f = 0
+	return nil
 }
 
 // ProjectApprovalData 是 projectApproval 页 itemData 载荷的四数组结构。

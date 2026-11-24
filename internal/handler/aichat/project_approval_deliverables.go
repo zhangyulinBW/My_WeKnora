@@ -22,7 +22,10 @@ import (
 )
 
 // generatedDeliverableFields 是产出资料来源对象中可映射字段的容错提取
-// （deliverableItems 风格与 Aras 原始对象风格并存）。
+// （deliverableItems 风格、Aras 原始对象风格、前端额外资讯包装风格并存）。
+// 前端额外资讯元素的形状为 {itemData:{...}, itemId, itemTypeId, itemTypeName,
+// label}：物件真实字段在 itemData 内，itemId 是物件 ID，itemTypeName 是关系名
+// （如 link_ItemTags）不能当作物件类型。
 type generatedDeliverableFields struct {
 	ID            flexibleString `json:"id"`
 	ArasID        flexibleString `json:"@aras.id"`
@@ -34,20 +37,76 @@ type generatedDeliverableFields struct {
 	ArasType      flexibleString `json:"@aras.type"`
 	ItemTypeID    flexibleString `json:"itemTypeId"`
 	ArasTypeID    flexibleString `json:"@aras.typeId"`
+	// ItemID 是额外资讯包装结构里的物件 ID（顶层无 id/@aras.id 时使用）。
+	ItemID flexibleString `json:"itemId"`
+	// ItemData 是额外资讯包装结构里的物件原始对象，字段取值优先于顶层。
+	ItemData *generatedDeliverableFields `json:"itemData"`
 }
 
-// relatedID 返回物件 ID：优先 id，其次 @aras.id。
+// UnmarshalJSON 按精确键名取值，避免 encoding/json 的大小写不敏感匹配把
+// 真实数据里的 "itemtype"（数组）误当成 "itemType" 字段导致整元素解析失败。
+func (g *generatedDeliverableFields) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	pick := func(dst *flexibleString, key string) {
+		v, ok := raw[key]
+		if !ok || len(v) == 0 || string(v) == "null" {
+			return
+		}
+		var s flexibleString
+		if err := s.UnmarshalJSON(v); err == nil {
+			*dst = s
+		}
+	}
+	*g = generatedDeliverableFields{}
+	pick(&g.ID, "id")
+	pick(&g.ArasID, "@aras.id")
+	pick(&g.ItemID, "itemId")
+	pick(&g.Label, "label")
+	pick(&g.KeyedName, "keyed_name")
+	pick(&g.ArasKeyedName, "@aras.keyed_name")
+	pick(&g.Name, "name")
+	pick(&g.ItemType, "itemType")
+	pick(&g.ArasType, "@aras.type")
+	pick(&g.ItemTypeID, "itemTypeId")
+	pick(&g.ArasTypeID, "@aras.typeId")
+	if v, ok := raw["itemData"]; ok && len(v) > 0 && string(v) != "null" {
+		var nested generatedDeliverableFields
+		if err := json.Unmarshal(v, &nested); err == nil {
+			nested.ItemData = nil
+			g.ItemData = &nested
+		}
+	}
+	return nil
+}
+
+// relatedID 返回物件 ID：额外资讯包装的 itemId → itemData 内 ID → id → @aras.id。
 func (g generatedDeliverableFields) relatedID() flexibleString {
+	if g.ItemID != "" {
+		return g.ItemID
+	}
+	if g.ItemData != nil {
+		if id := g.ItemData.relatedID(); id != "" {
+			return id
+		}
+	}
 	if g.ID != "" {
 		return g.ID
 	}
 	return g.ArasID
 }
 
-// displayName 返回物件显示名：label、keyed_name、@aras.keyed_name、name 依序。
+// displayName 返回物件显示名：包装 label → itemData 内名称 → 顶层名称。
 func (g generatedDeliverableFields) displayName() flexibleString {
 	if g.Label != "" {
 		return g.Label
+	}
+	if g.ItemData != nil {
+		if n := g.ItemData.displayName(); n != "" {
+			return n
+		}
 	}
 	if g.KeyedName != "" {
 		return g.KeyedName
@@ -58,16 +117,27 @@ func (g generatedDeliverableFields) displayName() flexibleString {
 	return g.Name
 }
 
-// relatedType 返回物件类型名：itemType 或 @aras.type。
+// relatedType 返回物件类型名：优先 itemData 内的真实类型，其次 itemType/@aras.type。
+// 包装结构的 itemTypeName（关系名）不参与取值。
 func (g generatedDeliverableFields) relatedType() flexibleString {
+	if g.ItemData != nil {
+		if t := g.ItemData.relatedType(); t != "" {
+			return t
+		}
+	}
 	if g.ItemType != "" {
 		return g.ItemType
 	}
 	return g.ArasType
 }
 
-// relatedTypeID 返回物件类型 ID：itemTypeId 或 @aras.typeId。
+// relatedTypeID 返回物件类型 ID：itemData 内类型 ID → itemTypeId → @aras.typeId。
 func (g generatedDeliverableFields) relatedTypeID() flexibleString {
+	if g.ItemData != nil {
+		if id := g.ItemData.relatedTypeID(); id != "" {
+			return id
+		}
+	}
 	if g.ItemTypeID != "" {
 		return g.ItemTypeID
 	}

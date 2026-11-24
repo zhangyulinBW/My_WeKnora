@@ -462,3 +462,54 @@ func TestAppendGeneratedDeliverables(t *testing.T) {
 		t.Fatalf("追加行 relatedId = %v, want ITM2", last["relatedId"])
 	}
 }
+
+// TestBuildGeneratedDeliverablesWrapperShape 验证前端额外资讯包装结构
+// {itemData:{...}, itemId, itemTypeId, itemTypeName, label} 的映射：
+// relatedId 取 itemId、类型取 itemData 内真实类型（不能取 itemTypeName 关系名）。
+func TestBuildGeneratedDeliverablesWrapperShape(t *testing.T) {
+	items := json.RawMessage(`[
+		{
+			"itemData": {
+				"@aras.id": "C429885AAD81445EBC28AD30FC369D15",
+				"@aras.type": "CAD",
+				"@aras.typeId": "CCF205347C814DD1AF056875E0A880AC",
+				"keyed_name": "PDF",
+				"name": "PDF"
+			},
+			"itemId": "C429885AAD81445EBC28AD30FC369D15",
+			"itemTypeId": "CCF205347C814DD1AF056875E0A880AC",
+			"itemTypeName": "link_ItemTags",
+			"label": "PDF"
+		}
+	]`)
+	rows := buildGeneratedDeliverables(items, nil, "OWNER1")
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1（包装结构必须能生成行）", len(rows))
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal(rows[0], &m); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if m["relatedId"] != "C429885AAD81445EBC28AD30FC369D15" {
+		t.Fatalf("relatedId = %v, want itemId", m["relatedId"])
+	}
+	if m["name"] != "PDF" {
+		t.Fatalf("name = %v, want PDF", m["name"])
+	}
+	if m["relatedType"] != "CAD" {
+		t.Fatalf("relatedType = %v, want CAD（不能取 itemTypeName=link_ItemTags）", m["relatedType"])
+	}
+	if m["relatedTypeId"] != "CCF205347C814DD1AF056875E0A880AC" {
+		t.Fatalf("relatedTypeId = %v", m["relatedTypeId"])
+	}
+	if m["action"] != "add" || m["ownerIdentityId"] != "OWNER1" {
+		t.Fatalf("行身份 = %v", m)
+	}
+	raw, ok := m["raw"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("raw 应保留原始包装元素，got %v", m["raw"])
+	}
+	if _, ok := raw["itemData"]; !ok {
+		t.Fatalf("raw 应包含 itemData 原始对象：%v", raw)
+	}
+}
