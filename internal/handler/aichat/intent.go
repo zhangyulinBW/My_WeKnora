@@ -220,21 +220,6 @@ func (h *AIChatHandler) handleMessage(
 		intent = IntentSkill
 	}
 
-	// 顶层 projectTask_itemData 是前端明确携带的项目任务汇报载荷：存在且
-	// 开关开启时直接按 project_approval 处理，不再依赖意图模型——模型对
-	// 非 projectApproval 页面分类不稳定（同一句话一会儿 normal、一会儿
-	// project_approval），曾导致整轮草案与产出候选丢失。skill 命中时保持
-	// skill；分析/图表类请求仍走 normal（统计提问不应变成汇报草案）。
-	if intent != IntentSkill &&
-		rawPayloadPresent(req.ProjectTaskItemData) &&
-		h.shouldProjectApprove(ctx, req, tenantID) &&
-		!looksLikeAnalysisRequest(req.Message) {
-		if intent != IntentProjectApproval {
-			logger.Infof(ctx, "AI chat intent forced to project_approval (projectTask_itemData present): %s", req.Message)
-		}
-		intent = IntentProjectApproval
-	}
-
 	// 提示词契约里「统计/图表/汇总」等分析类请求归 normal（产物是统计结果或
 	// 图表，而非筛选后的记录列表），但意图模型对这类表述仍有概率误判为
 	// search（同一句话多次分类结果不一致）。命中分析特征词时按确定性规则
@@ -313,6 +298,22 @@ func (h *AIChatHandler) handleMessage(
 	// processApproval」时才走任务筛选流程；否则回退 normal。
 	if intent == IntentApprovalSearch && !h.shouldApprovalSearch(ctx, req, tenantID) {
 		intent = IntentNormal
+	}
+
+	// 顶层 projectTask_itemData 是前端明确携带的项目任务汇报载荷：存在且
+	// 开关开启时一律按 project_approval 处理，放在所有分析守卫之后，保证
+	// 统计/汇总等表述也不会把汇报请求打回 normal——这类分析需求由汇报
+	// 智能体直接在 message 里用 Markdown 给出结果（drafts 可为空）。
+	// 不再依赖意图模型：模型对非 projectApproval 页面分类不稳定（同一句话
+	// 一会儿 normal、一会儿 project_approval），曾导致整轮草案丢失。
+	// skill 命中时保持 skill（Excel 转网页是另一类请求）。
+	if intent != IntentSkill &&
+		rawPayloadPresent(req.ProjectTaskItemData) &&
+		h.shouldProjectApprove(ctx, req, tenantID) {
+		if intent != IntentProjectApproval {
+			logger.Infof(ctx, "AI chat intent forced to project_approval (projectTask_itemData present): %s", req.Message)
+		}
+		intent = IntentProjectApproval
 	}
 
 	// 项目任务汇报开关：project_approval 意图只在「开关开启 + 页面为

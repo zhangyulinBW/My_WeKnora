@@ -132,6 +132,7 @@ previousAction 只有工作记录与工作说明两个区块携带（工作任�
 }
 
 - drafts 为 0 到多份，与本次实际生成草案的已添加任务一一对应；没有生成草案的需求（纯咨询、澄清、未添加任务）时 drafts 为 []，只用 message 说明。
+- 用户本轮只要统计、汇总、分析（例如「统计各条工时的分布」「按项目汇总工时」）而不要求改草案时：drafts 返回 []，直接在 message 里用 Markdown（列表、表格）给出分析结果与口径说明；不要为了分析去改 form 字段，也不要声称已完成需要后端才能计算的查询。
 - 区块键「未提及即省略」：用户没有要求修改的区块（tasks/records/comments/checkedTaskIds）与未修改的标量（actualStart/percentComplete）必须省略该键（不输出、不输出 null），后端会保留输入基线原值；一旦输出某个区块键，必须是该区块的完整数组（含未改动行，按基线全量转化），不能只给改动行、不能清空既有区块。未改动行必须逐字段照抄基线：action 原值（含空字符串 ""）、previousAction 原值、properties（含空对象 {}）都要保留，不能漏字段；删除已有行 = 从基线整行复制后仅改 action/previousAction，previousAction 必带（删除前 action 原值，"" 也照写）；基线中已有的待删除行整行原样回传。
 - 你的 JSON 输出里不要出现 deliverables 键（产出行由后端处理：基线原样保留，本轮额外资讯/当前单由后端自动追加候选行），也不要输出 operation、assignmentId、draftId、revision、status 这些由后端组装的键。这只是对你输出的约束——最终返回给前端的草案会包含完整的 deliverables 数组，那是后端组装的结果，不是你遗漏了产出。
 - 每份 form 的所有输出键都要符合【区块填写规则】与 editPolicy 白名单。
