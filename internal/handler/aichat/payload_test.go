@@ -186,12 +186,16 @@ func TestProjectApprovalPayloadUsesApprovalDraftsKey(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if _, ok := m["projectApprovalDrafts"]; ok {
-		t.Fatalf("载荷不应再使用 projectApprovalDrafts 键: %s", b)
+	// 兼容键与标准键同时输出同一份数组：历史回放端读任意一个都能显示。
+	if _, ok := m["projectApprovalDrafts"]; !ok {
+		t.Fatalf("载荷应同时写 projectApprovalDrafts 兼容键: %s", b)
 	}
 	arr, ok := m["approvalDrafts"].([]interface{})
 	if !ok || len(arr) != 1 {
 		t.Fatalf("approvalDrafts 缺失或长度不对: %s", b)
+	}
+	if compat, ok := m["projectApprovalDrafts"].([]interface{}); !ok || len(compat) != len(arr) {
+		t.Fatalf("兼容键数组应与 approvalDrafts 一致: %s", b)
 	}
 	d := arr[0].(map[string]interface{})
 	if d["draftId"] != "D1" || d["activityId"] != "ACT-1" || d["status"] != "editing" {

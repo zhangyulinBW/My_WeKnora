@@ -731,11 +731,15 @@ func (t *projectApprovalDraftTranslator) subscribe(bus *event.EventBus) {
 		// 终止事件结构化载荷落库：草案 JSON 只在这里持久化（Content 保持
 		// 正文纯文本不变），供官方历史接口回放草案卡片。放在契约校验与草案
 		// 组装之后，违约/错误轮次不会留下不可用草案的载荷。
+		// 草案同时写入 approvalDrafts（协议标准键、实时流同键）与
+		// projectApprovalDrafts（历史回放端沿用的兼容键），读任意一个都能显示。
+		payloadDrafts := marshalDraftsField(drafts)
 		t.asstMsg.AIStructuredPayload = marshalAIChatEventPayload(&AIChatEventPayload{
-			Intent:         string(IntentProjectApproval),
-			EventType:      AIEventProjectApprovalDraft,
-			ApprovalDrafts: marshalDraftsField(drafts),
-			Suggestions:    suggestions,
+			Intent:                string(IntentProjectApproval),
+			EventType:             AIEventProjectApprovalDraft,
+			ApprovalDrafts:        payloadDrafts,
+			ProjectApprovalDrafts: payloadDrafts,
+			Suggestions:           suggestions,
 		})
 		if err := t.h.messageService.UpdateMessage(updateCtx, t.asstMsg); err != nil {
 			logger.Warnf(ctx, "failed to persist ai chat payload for message %s: %v", t.asstMsg.ID, err)

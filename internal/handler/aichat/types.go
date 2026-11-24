@@ -264,6 +264,10 @@ type AIChatEventPayload struct {
 	// 项目回报草案，前端按 eventType 判别结构。用 RawMessage 承载以兼容两种
 	// 结构，避免同结构重名 tag 被 encoding/json 静默丢弃。
 	ApprovalDrafts json.RawMessage `json:"approvalDrafts,omitempty"`
+	// ProjectApprovalDrafts 是项目汇报草案的兼容键：历史回放端此前按该键读取，
+	// 现在与 approvalDrafts 同时输出同一份数组，前端读任意一个都能显示；
+	// 待前端统一到 approvalDrafts 后可移除。
+	ProjectApprovalDrafts json.RawMessage `json:"projectApprovalDrafts,omitempty"`
 	// SelectedTasks 是 approval_search 意图筛选出的任务绑定（activityId +
 	// assignmentId）。回放时前端按绑定在本地任务索引中定位，找不到需容错。
 	SelectedTasks []ApprovalTaskRef `json:"selectedTasks,omitempty"`
