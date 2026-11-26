@@ -189,8 +189,13 @@ func TestApprovalTranslatorEmitsSingleDraftEvent(t *testing.T) {
 	if payload.Intent != string(IntentApproval) || payload.EventType != AIEventApprovalDraft {
 		t.Fatalf("payload intent/eventType = %s/%s", payload.Intent, payload.EventType)
 	}
-	if len(payload.ApprovalDrafts) != 1 || payload.ApprovalDrafts[0].DraftID != d.DraftID {
-		t.Fatalf("payload drafts = %+v, want the assembled draft", payload.ApprovalDrafts)
+	// ApprovalDrafts 以 RawMessage 承载（流程签审 / 项目汇报共用一个键），先解码再看内容。
+	var drafts []*ApprovalDraft
+	if err := json.Unmarshal(payload.ApprovalDrafts, &drafts); err != nil {
+		t.Fatalf("decode approvalDrafts: %v (raw: %s)", err, payload.ApprovalDrafts)
+	}
+	if len(drafts) != 1 || drafts[0].DraftID != d.DraftID {
+		t.Fatalf("payload drafts = %+v, want the assembled draft", drafts)
 	}
 	if len(payload.Suggestions) != 0 {
 		t.Fatalf("payload suggestions = %+v, want none", payload.Suggestions)

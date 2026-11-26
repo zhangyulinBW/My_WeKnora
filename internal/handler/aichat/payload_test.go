@@ -164,19 +164,23 @@ func TestSearchDraftTranslatorPersistsPayload(t *testing.T) {
 }
 
 // TestProjectApprovalPayloadUsesApprovalDraftsKey 验证项目汇报终止事件的落库
-// 载荷与实时流使用同一个 approvalDrafts 键（结构为项目回报草案），不再使用
-// 独立的 projectApprovalDrafts 键——否则历史回放按 approvalDrafts 渲染会变空。
+// 载荷与实时流使用同一个 approvalDrafts 键（结构为项目回报草案），并同时写
+// projectApprovalDrafts 兼容键供既有历史回放端读取——只写其中一键都会让某一端
+// 渲染为空。落库端两键由 project_approval.go 的组装处同时写入，这里按同样
+// 方式构造载荷并断言两键内容一致。
 func TestProjectApprovalPayloadUsesApprovalDraftsKey(t *testing.T) {
+	drafts := marshalDraftsField([]*ProjectApprovalDraft{{
+		DraftID:            "D1",
+		Revision:           3,
+		ActivityID:         "ACT-1",
+		ReporterIdentityID: "R-1",
+		Status:             ProjectApprovalStatusEditing,
+	}})
 	p := &AIChatEventPayload{
-		Intent:    string(IntentProjectApproval),
-		EventType: AIEventProjectApprovalDraft,
-		ApprovalDrafts: marshalDraftsField([]*ProjectApprovalDraft{{
-			DraftID:            "D1",
-			Revision:           3,
-			ActivityID:         "ACT-1",
-			ReporterIdentityID: "R-1",
-			Status:             ProjectApprovalStatusEditing,
-		}}),
+		Intent:                string(IntentProjectApproval),
+		EventType:             AIEventProjectApprovalDraft,
+		ApprovalDrafts:        drafts,
+		ProjectApprovalDrafts: drafts,
 	}
 	b := marshalAIChatEventPayload(p)
 	if b == nil {
