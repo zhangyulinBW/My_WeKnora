@@ -3339,6 +3339,12 @@ func (s *installSessionService) ListSessions(context.Context, *types.SessionList
 	return nil, nil
 }
 
+func (s *installSessionService) ListSessionOwners(
+	context.Context, *types.SessionListQuery,
+) ([]*types.SessionOwnerSummary, error) {
+	return nil, nil
+}
+
 func (s *installSessionService) CountSessionsBySource(context.Context, *types.SessionListQuery) (int64, error) {
 	return 0, nil
 }

@@ -9398,6 +9398,7 @@ export default {
     logoutSuccess: '已退出登录',
     myChats: '我的对话',
     apiChats: 'API 会话',
+    allUsers: '全部用户',
     noSessions: '暂无对话'
   },
   // 图片属性的展示文案，按属性名索引（后端注册表给出属性名，这里只做翻译）。

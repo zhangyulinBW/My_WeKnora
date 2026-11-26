@@ -221,9 +221,10 @@ func (s *Session) SandboxConfigOwner() uint64 {
 }
 
 // SessionSourceAPI is the source filter that lists every session created via a
-// tenant API key across the whole tenant. It is an admin-only view: the service
-// layer requires Admin+ and drops the per-user owner scope so a tenant
-// Owner/admin can observe API-key traffic that is otherwise isolated per key.
+// tenant API key across the whole tenant. It is a platform-operator view: the
+// service layer requires the system-administrator flag (not a workspace
+// Owner/Admin role) and drops the per-user owner scope so the operator can
+// observe API-key traffic that is otherwise isolated per key.
 const SessionSourceAPI = "api"
 
 // SessionSourceWeb is the source filter for a user's own Web-console chats.
@@ -239,13 +240,22 @@ func SessionListSourceRequiresAdmin(source string) bool {
 	return true
 }
 
+// IsAPIAuthSource reports whether owner_auth_source records an API-key
+// request. API-created conversations belong to the admin console even when
+// their owner is a real users.id (an end user identified by the caller's
+// X-External-User-ID header), because the row's owner format no longer tells
+// channel sessions apart from personal web chats.
+func IsAPIAuthSource(source string) bool {
+	return strings.HasPrefix(strings.TrimSpace(source), "api")
+}
+
 // SessionRequiresAdminConsoleRead reports whether a session row is channel-
-// managed traffic that non-admin web users must not open from the console.
+// managed traffic that only a system administrator may open from the console.
 func SessionRequiresAdminConsoleRead(s *Session, imPlatform string) bool {
 	if s == nil {
 		return false
 	}
-	if IsAPISessionOwnerID(s.UserID) {
+	if IsAPISessionOwnerID(s.UserID) || IsAPIAuthSource(s.OwnerAuthSource) {
 		return true
 	}
 	if strings.HasPrefix(s.Description, EmbedSessionMarkerPrefix) ||
@@ -292,11 +302,33 @@ type SessionListQuery struct {
 	Kind     string
 	TenantID uint64
 	UserID   string
-	Keyword  string
-	Source   string
-	AgentID  string
-	Page     int
-	PageSize int
+	// OwnerUserID is an exact sessions.user_id filter used by the admin console
+	// to narrow a tenant-wide (channel) view down to one owner. The service
+	// only honours it for Admin+ callers and clears UserID when it is set.
+	OwnerUserID string
+	// ExcludeAPISources drops API-origin conversations from an unfiltered
+	// listing. A web console listing is personal: a row whose owner happens to
+	// be the viewer but whose source is an API key belongs to the channel
+	// buckets, not to "my chats". Set by the service for web principals only,
+	// so API-key callers still list their own conversations by default.
+	ExcludeAPISources bool
+	Keyword           string
+	Source            string
+	AgentID           string
+	Page              int
+	PageSize          int
+}
+
+// SessionOwnerSummary is one row of the admin console's per-owner filter list:
+// who owns conversations in a channel bucket, how many, and when it last saw
+// traffic. DisplayName/Email come from the users table when the owner is a
+// users.id; channel-scope owners keep OwnerID as their label.
+type SessionOwnerSummary struct {
+	OwnerID      string    `json:"owner_id"`
+	DisplayName  string    `json:"display_name"`
+	Email        string    `json:"email,omitempty"`
+	SessionCount int64     `json:"session_count"`
+	LastActiveAt time.Time `json:"last_active_at"`
 }
 
 // SessionListItem is a session row enriched with its IM origin (when any).

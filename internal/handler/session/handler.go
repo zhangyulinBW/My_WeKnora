@@ -338,15 +338,24 @@ func (h *Handler) GetSessionsByTenant(c *gin.Context) {
 	// fields so the frontend can render pin icons / source badges without a
 	// second roundtrip. An omitted kind selects normal conversations.
 	result, err := h.sessionService.ListSessions(ctx, &types.SessionListQuery{
-		Kind:     kind,
-		Keyword:  c.Query("keyword"),
-		Source:   c.Query("source"),
-		AgentID:  c.Query("agent_id"),
-		Page:     pagination.Page,
-		PageSize: pagination.PageSize,
+		Kind:    kind,
+		Keyword: c.Query("keyword"),
+		Source:  c.Query("source"),
+		AgentID: c.Query("agent_id"),
+		// Optional per-owner narrowing under a channel source tab (Admin+);
+		// ignored by the service for personal buckets.
+		OwnerUserID: c.Query("owner"),
+		Page:        pagination.Page,
+		PageSize:    pagination.PageSize,
 	})
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
+		// Preserve typed failures (e.g. the Admin+ gate on owner filtering)
+		// instead of flattening every error into a 500.
+		if _, ok := errors.IsAppError(err); ok {
+			_ = c.Error(err)
+			return
+		}
 		c.Error(errors.NewInternalServerError(err.Error()))
 		return
 	}
@@ -368,6 +377,45 @@ type sessionListResponse struct {
 	Total    int64                    `json:"total" extensions:"x-agent"`
 	Page     int                      `json:"page" extensions:"x-agent"`
 	PageSize int                      `json:"page_size" extensions:"x-agent"`
+}
+
+// GetSessionOwners godoc
+// @Summary      列出渠道会话的归属用户
+// @Description  返回当前租户 API 会话按归属用户聚合的列表，供控制台在来源筛选下按用户过滤
+// @Tags         会话
+// @Accept       json
+// @Produce      json
+// @Param        source  query     string  false  "来源筛选（api）"
+// @Param        kind    query     string  false  "会话种类"
+// @Success      200     {object}  map[string]interface{}  "归属用户列表"
+// @Failure      403     {object}  errors.AppError         "需要租户管理员权限"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @Router       /sessions/owners [get]
+func (h *Handler) GetSessionOwners(c *gin.Context) {
+	ctx := c.Request.Context()
+	kind := c.Query("kind")
+	if !types.IsValidSessionKind(kind) {
+		_ = c.Error(errors.NewBadRequestError("invalid session kind"))
+		return
+	}
+	owners, err := h.sessionService.ListSessionOwners(ctx, &types.SessionListQuery{
+		Kind:   kind,
+		Source: c.Query("source"),
+	})
+	if err != nil {
+		logger.ErrorWithFields(ctx, err, nil)
+		if _, ok := errors.IsAppError(err); ok {
+			_ = c.Error(err)
+			return
+		}
+		c.Error(errors.NewInternalServerError(err.Error()))
+		return
+	}
+	if owners == nil {
+		owners = []*types.SessionOwnerSummary{}
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": owners})
 }
 
 // UpdateSession godoc

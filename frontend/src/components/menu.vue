@@ -129,6 +129,9 @@
                      appears/disappears while a bucket loads) prevents the
                      top-right control from jumping when switching session type. -->
                 <div v-if="showSessionSourceFilter && !batchMode" class="session-list-scope-header">
+                    <!-- 二级筛选（仅 API 会话）：按归属用户收窄，与来源筛选并排 -->
+                    <SessionSourceFilter v-if="showSessionOwnerFilter" inline :emphasized="!!activeBucketOwner"
+                        :sources="sessionOwnerOptions" :current="activeBucketOwner" @select="switchSessionOwner" />
                     <SessionSourceFilter inline :emphasized="sessionScopeFilterPinned" :sources="sessionSourceOptions"
                         :current="activeSessionBucketKey" @select="switchSessionBucket" />
                 </div>
@@ -225,7 +228,7 @@
 import { storeToRefs } from 'pinia';
 import { onMounted, onUnmounted, watch, computed, ref, h, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { getSessionsList, batchDelSessions, deleteAllSessions, getSession } from "@/api/chat/index";
+import { getSessionsList, getSessionOwners, batchDelSessions, deleteAllSessions, getSession } from "@/api/chat/index";
 import { useChatResourcesStore } from '@/stores/chatResources';
 import { listAllIMChannels } from '@/api/agent/index';
 import SessionSidebarRow from './SessionSidebarRow.vue';
@@ -366,6 +369,18 @@ const imPlatforms = ref<string[]>([]);
 const embedChannelNames = ref<Record<string, string>>({});
 const activeSessionBucketKey = ref(DEFAULT_SESSION_BUCKET_KEY);
 const sessionListCanScroll = ref(false);
+// Per-bucket owner filter (Admin channel buckets only). '' means "all users";
+// the option list is fetched from /sessions/owners for the active bucket.
+const bucketOwnerOptions = ref<Record<string, { value: string; label: string; icon?: string }[]>>({});
+const bucketOwnerSelection = ref<Record<string, string>>({});
+const sessionOwnerOptions = computed(() => {
+    const options = bucketOwnerOptions.value[activeSessionBucketKey.value] || [];
+    if (options.length === 0) return [];
+    return [{ value: '', label: t('menu.allUsers'), icon: 'user' }, ...options];
+});
+const activeBucketOwner = computed(
+    () => bucketOwnerSelection.value[activeSessionBucketKey.value] || '',
+);
 const visibleChannelBuckets = computed(() =>
     bucketOrder.value
         .map((key) => sessionBuckets.value[key])
@@ -389,6 +404,11 @@ const sessionSourceOptions = computed(() =>
     ),
 );
 const activeBucket = computed(() => sessionBuckets.value[activeSessionBucketKey.value]);
+// Owner filter is only meaningful for the API bucket, which is the view where a
+// tenant holds conversations on behalf of many end users.
+const showSessionOwnerFilter = computed(
+    () => activeBucket.value?.kind === 'api' && sessionOwnerOptions.value.length > 1,
+);
 const hasAnySession = computed(() =>
     Object.values(sessionBuckets.value).some((bucket) => bucket.items.length > 0),
 );
@@ -860,7 +880,9 @@ const rebuildBucketDefinitions = () => buildBucketDefinitions(
         embedChannel: (name) => name,
         api: t('menu.apiChats'),
     },
-    { includeAdminChannelBuckets: authStore.hasRole('admin') },
+    // Channel folders (API / IM / embed) are a platform-operator view: only a
+    // system administrator may list them, not a workspace owner/admin.
+    { includeAdminChannelBuckets: authStore.isSystemAdmin },
 );
 
 /** 首屏轻量探测各渠道是否有会话（page_size=1 只取 total），避免展示空文件夹 */
@@ -871,7 +893,9 @@ const probeChannelBucketCounts = async (keys: string[], token: number) => {
             const bucket = sessionBuckets.value[key];
             if (!bucket) return;
             try {
-                const res: any = await getSessionsList(1, 1, bucket.apiSource);
+                const res: any = await getSessionsList(
+                    1, 1, bucket.apiSource, undefined, bucketOwnerSelection.value[key] || undefined,
+                );
                 if (token !== bucketRequestToken) return;
                 sessionBuckets.value = {
                     ...sessionBuckets.value,
@@ -888,6 +912,52 @@ const probeChannelBucketCounts = async (keys: string[], token: number) => {
     );
 };
 
+/**
+ * Load the owner list for a channel bucket (API conversations grouped by the end
+ * user they belong to). Failure is non-fatal: the filter simply stays hidden.
+ */
+const loadBucketOwners = async (key: string) => {
+    const bucket = sessionBuckets.value[key];
+    if (!bucket || bucket.kind !== 'api') return;
+    if (bucketOwnerOptions.value[key]?.length) return;
+    try {
+        const res: any = await getSessionOwners(bucket.apiSource);
+        const rows = res?.data || [];
+        bucketOwnerOptions.value = {
+            ...bucketOwnerOptions.value,
+            [key]: rows.map((o: any) => {
+                const ownerId = String(o.owner_id || '');
+                // End users (including virtual ones with non-UUID ids) get a
+                // person icon; legacy key/principal scopes keep the link icon.
+                const channelScope = /^(api_tenant_key:|api_external_user:|embed_session:|im_user:|mcp_endpoint:)/.test(ownerId);
+                return {
+                    value: ownerId,
+                    label: String(o.display_name || ownerId),
+                    icon: channelScope ? 'link' : 'user',
+                };
+            }),
+        };
+    } catch {
+        bucketOwnerOptions.value = { ...bucketOwnerOptions.value, [key]: [] };
+    }
+};
+
+/** Switch the per-owner filter and reload that bucket from page 1. */
+const switchSessionOwner = async (ownerId: string) => {
+    const key = activeSessionBucketKey.value;
+    if ((bucketOwnerSelection.value[key] || '') === ownerId) return;
+    bucketOwnerSelection.value = { ...bucketOwnerSelection.value, [key]: ownerId };
+    const bucket = sessionBuckets.value[key];
+    if (!bucket) return;
+    // Keep total/countKnown so the bucket stays visible in the source filter
+    // (a channel folder hides itself when its count probe says 0).
+    sessionBuckets.value = {
+        ...sessionBuckets.value,
+        [key]: { ...bucket, items: [], page: 0, loaded: false, loading: false },
+    };
+    await loadBucketPage(key, 1);
+};
+
 const loadBucketPage = async (key: string, page?: number, token?: number) => {
     const activeToken = token ?? bucketRequestToken;
     const bucket = sessionBuckets.value[key];
@@ -900,7 +970,13 @@ const loadBucketPage = async (key: string, page?: number, token?: number) => {
     };
 
     try {
-        const res: any = await getSessionsList(nextPage, SIDEBAR_BUCKET_PAGE_SIZE, bucket.apiSource);
+        const res: any = await getSessionsList(
+            nextPage,
+            SIDEBAR_BUCKET_PAGE_SIZE,
+            bucket.apiSource,
+            undefined,
+            bucketOwnerSelection.value[key] || undefined,
+        );
         if (activeToken !== bucketRequestToken) return;
         const rows = (res?.data || []).map((item: any) => mapSessionRow(item));
         const current = sessionBuckets.value[key];
@@ -923,6 +999,7 @@ const loadBucketPage = async (key: string, page?: number, token?: number) => {
 const switchSessionBucket = async (key: string) => {
     if (key === activeSessionBucketKey.value) return;
     activeSessionBucketKey.value = key;
+    await loadBucketOwners(key);
     const bucket = sessionBuckets.value[key];
     if (bucket && !bucket.loaded && !bucket.loading) {
         await loadBucketPage(key, 1);
@@ -1676,6 +1753,8 @@ const resizeSidebar = (delta: number, keyboard: boolean) => {
         z-index: 2;
         display: flex;
         justify-content: flex-end;
+        align-items: center;
+        gap: 6px;
         max-width: calc(100% - var(--sidebar-inset-x) - 8px);
 
         :deep(.session-source-filter--inline) {
@@ -1684,6 +1763,14 @@ const resizeSidebar = (delta: number, keyboard: boolean) => {
             max-width: 100%;
             opacity: 0;
             transition: opacity var(--app-motion-fast) ease;
+        }
+
+        // The owner label (a users.id / virtual user name) can be much longer
+        // than the source label; keep the source one at its natural width and
+        // let the owner label absorb the truncation instead of squeezing
+        // "API 会话" down to "A…".
+        :deep(.session-source-filter--inline:last-child) {
+            flex: 0 0 auto;
         }
     }
 

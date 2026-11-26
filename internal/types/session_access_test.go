@@ -33,6 +33,17 @@ func TestSessionRequiresAdminConsoleRead(t *testing.T) {
 		t.Fatal("external-user API session should require admin")
 	}
 
+	// X-External-User-ID conversations are owned by a bare users.id, so the
+	// owner format no longer identifies channel traffic: the authenticated
+	// source must.
+	externalHeaderOwned := &Session{UserID: "a108f8b2-7ac8-492e-a455-996c74238b63", OwnerAuthSource: AuthSourceAPIDirectHeader}
+	if !SessionRequiresAdminConsoleRead(externalHeaderOwned, "") {
+		t.Fatal("external-user id session should require admin")
+	}
+	if SessionRequiresAdminConsoleRead(&Session{UserID: "u-1", OwnerAuthSource: AuthSourceWeb}, "") {
+		t.Fatal("personal web session must stay private")
+	}
+
 	embed := &Session{Description: EmbedSessionMarkerPrefix + "ch-1"}
 	if !SessionRequiresAdminConsoleRead(embed, "") {
 		t.Fatal("embed description should require admin")

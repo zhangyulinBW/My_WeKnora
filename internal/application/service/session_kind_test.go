@@ -16,9 +16,11 @@ func TestAssistantListAlwaysScopesOwner(t *testing.T) {
 				require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 				caller := "alice"
 				owners := []string{"alice", "bob", ""}
+				var principal types.Principal
 				if source == "api" {
 					caller = types.SessionOwnerAPIExternalUserPrefix + "1:alice"
 					owners = []string{caller, types.SessionOwnerAPIExternalUserPrefix + "1:bob", ""}
+					principal = types.Principal{Type: types.PrincipalAPIExternalUser, ID: "1:alice"}
 				}
 				for _, owner := range owners {
 					for _, kind := range []string{"", types.SessionKindAssistant} {
@@ -35,6 +37,9 @@ func TestAssistantListAlwaysScopesOwner(t *testing.T) {
 					}
 				}
 				ctx := context.WithValue(testSessionScopeContext(1, caller), types.TenantRoleContextKey, role)
+				if principal.Valid() {
+					ctx = types.WithPrincipal(ctx, principal)
+				}
 				result, err := svc.ListSessions(ctx, &types.SessionListQuery{
 					Kind: types.SessionKindAssistant, Source: source, UserID: "bob",
 				})
@@ -49,12 +54,18 @@ func TestAssistantListAlwaysScopesOwner(t *testing.T) {
 				})
 				require.NoError(t, err)
 				require.EqualValues(t, 1, count)
-				if role != types.TenantRoleViewer || source == "" || source == "web" {
+				// Channel sources are reserved for system administrators and the
+				// channel caller itself; a workspace role alone no longer opens
+				// them (the api caller above IS the channel principal).
+				if source == "" || source == "web" || source == "api" {
 					normal, err := svc.ListSessions(ctx, &types.SessionListQuery{Source: source})
 					require.NoError(t, err)
 					for _, row := range normal.Data.([]*types.SessionListItem) {
 						require.Empty(t, row.Kind)
 					}
+				} else {
+					_, err := svc.ListSessions(ctx, &types.SessionListQuery{Source: source})
+					require.Error(t, err)
 				}
 			})
 		}

@@ -9389,6 +9389,7 @@ export default {
     logoutSuccess: '로그아웃되었습니다',
     myChats: '내 대화',
     apiChats: 'API 세션',
+    allUsers: '모든 사용자',
     noSessions: '대화가 없습니다'
   },
   // 관찰 속성의 표시 문구. 속성 이름으로 색인하며 여기서는 번역만 담당합니다.

@@ -43,6 +43,9 @@ type SessionService interface {
 	// ListSessions returns a page of sessions for the current tenant/user with
 	// search/source filters and pin-aware ordering. User scope is pulled from ctx.
 	ListSessions(ctx context.Context, query *types.SessionListQuery) (*types.PageResult, error)
+	// ListSessionOwners lists the owners of channel (API-key) conversations in
+	// the current tenant for the console's per-user filter. Admin+ only.
+	ListSessionOwners(ctx context.Context, query *types.SessionListQuery) ([]*types.SessionOwnerSummary, error)
 	// CountSessionsBySource returns the total for a source filter without the
 	// Admin+ gate applied by ListSessions (for aggregate stats endpoints).
 	CountSessionsBySource(ctx context.Context, query *types.SessionListQuery) (int64, error)
@@ -96,6 +99,9 @@ type SessionRepository interface {
 	GetPagedByTenantID(ctx context.Context, tenantID uint64, userID string, page *types.Pagination) ([]*types.Session, int64, error)
 	// QueryPaged lists sessions with filters, user-scoped ownership and pin-aware ordering.
 	QueryPaged(ctx context.Context, q *types.SessionListQuery) ([]*types.SessionListItem, int64, error)
+	// QueryOwners groups channel (API-key) sessions by owner for the console's
+	// per-user filter list, resolving display names from the users table.
+	QueryOwners(ctx context.Context, q *types.SessionListQuery) ([]*types.SessionOwnerSummary, error)
 	// Update updates a session visible to the tenant/user scope.
 	Update(ctx context.Context, session *types.Session, userID string) (int64, error)
 	// SetOwnerID assigns sessions.user_id for a tenant-scoped row.

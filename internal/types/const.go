@@ -24,6 +24,13 @@ const (
 	UserContextKey ContextKey = "User"
 	// UserIDContextKey is the context key for user ID
 	UserIDContextKey ContextKey = "UserID"
+	// SessionOwnerUserIDContextKey overrides the sessions.user_id scope for the
+	// current request. It exists for surfaces that accept a caller-supplied end
+	// user identity (the /ai/chat X-External-User-ID header): the request is
+	// still authorized as its API-key principal, but the conversation must be
+	// owned by the identified end user. Unset means the principal-derived scope
+	// applies unchanged. See SessionOwnerIDFromContext.
+	SessionOwnerUserIDContextKey ContextKey = "SessionOwnerUserID"
 	// PrincipalContextKey is the context key for the terminal caller principal.
 	PrincipalContextKey ContextKey = "Principal"
 	// PrincipalAuthSourceContextKey records how the auth middleware verified

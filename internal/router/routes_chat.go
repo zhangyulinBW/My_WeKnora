@@ -57,6 +57,9 @@ func RegisterSessionRoutes(
 		// Chat-box voice input: not session-bound so the new-chat page can dictate
 		// before a session exists. The agent's ASR switch gates it in the handler.
 		sessions.POST("/transcriptions", handler.TranscribeVoiceInput)
+		// Per-owner list for the console's channel-source filter (Admin+ inside
+		// the service). Static path, registered alongside the :id routes.
+		sessions.GET("/owners", handler.GetSessionOwners)
 		sessions.GET("/:id", handler.GetSession)
 		sessions.GET("", handler.GetSessionsByTenant)
 		sessions.PUT("/:id", handler.UpdateSession)

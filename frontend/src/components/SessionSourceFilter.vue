@@ -46,6 +46,8 @@ interface SourceItem {
   value: string
   label: string
   logo?: string
+  /** Optional icon override (e.g. a person for end users). */
+  icon?: string
 }
 
 const props = defineProps<{
@@ -63,6 +65,11 @@ const emit = defineEmits<{
 
 const PANEL_GAP = 4
 const VIEWPORT_MARGIN = 8
+// Approximate one option row + panel padding, used to decide whether the panel
+// still fits below the trigger before it has rendered.
+const PANEL_ITEM_HEIGHT = 32
+const PANEL_PADDING = 8
+const PANEL_MAX_HEIGHT = 320
 
 const open = ref(false)
 const triggerRef = ref<HTMLButtonElement | null>(null)
@@ -74,6 +81,7 @@ const currentOption = computed(() =>
 
 const iconFor = (item: SourceItem | undefined): string => {
   if (!item) return 'chat'
+  if (item.icon) return item.icon
   if (item.value === DEFAULT_SESSION_BUCKET_KEY) return 'chat'
   if (item.value === 'api') return 'server'
   if (item.value.startsWith('embed:')) return 'code'
@@ -84,11 +92,44 @@ const updatePanelPosition = (): void => {
   const trigger = triggerRef.value
   if (!trigger) return
   const rect = trigger.getBoundingClientRect()
+  const estimatedHeight = Math.min(
+    PANEL_MAX_HEIGHT,
+    props.sources.length * PANEL_ITEM_HEIGHT + PANEL_PADDING,
+  )
+  const spaceBelow = window.innerHeight - rect.bottom - PANEL_GAP - VIEWPORT_MARGIN
+  const spaceAbove = rect.top - PANEL_GAP - VIEWPORT_MARGIN
+  // The session list sits at the bottom of a tall sidebar: open upwards when
+  // there is clearly more room above, and cap the height so a long owner list
+  // scrolls instead of running off-screen (or off the top edge).
+  const openUp = spaceBelow < estimatedHeight && spaceAbove > spaceBelow
+  const maxHeight = Math.max(
+    96,
+    Math.min(PANEL_MAX_HEIGHT, openUp ? spaceAbove : spaceBelow),
+  )
+  const vertical = openUp
+    ? { top: 'auto', bottom: `${window.innerHeight - rect.top + PANEL_GAP}px` }
+    : { top: `${rect.bottom + PANEL_GAP}px`, bottom: 'auto' }
+
   if (props.inline) {
+    // Inline controls hug a list edge, so neither edge of the trigger is a
+    // safe anchor: clamp the panel into the viewport and let it grow from the
+    // trigger's left edge (an owner label can be far wider than the control).
+    const panelWidth = Math.min(
+      Math.max(rect.width, 220),
+      window.innerWidth - VIEWPORT_MARGIN * 2,
+    )
+    const left = Math.min(
+      Math.max(rect.left, VIEWPORT_MARGIN),
+      window.innerWidth - panelWidth - VIEWPORT_MARGIN,
+    )
     panelStyle.value = {
-      top: `${rect.bottom + PANEL_GAP}px`,
-      right: `${Math.max(VIEWPORT_MARGIN, window.innerWidth - rect.right)}px`,
-      left: 'auto',
+      ...vertical,
+      left: `${left}px`,
+      right: 'auto',
+      minWidth: `${panelWidth}px`,
+      maxWidth: `${panelWidth}px`,
+      maxHeight: `${maxHeight}px`,
+      overflowY: 'auto',
     }
     return
   }
@@ -101,10 +142,12 @@ const updatePanelPosition = (): void => {
     Math.min(rect.left, window.innerWidth - panelWidth - VIEWPORT_MARGIN),
   )
   panelStyle.value = {
-    top: `${rect.bottom + PANEL_GAP}px`,
+    ...vertical,
     left: `${left}px`,
     right: 'auto',
     minWidth: `${panelWidth}px`,
+    maxHeight: `${maxHeight}px`,
+    overflowY: 'auto',
   }
 }
 

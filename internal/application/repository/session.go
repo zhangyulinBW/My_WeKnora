@@ -68,12 +68,17 @@ func (r *sessionRepository) Get(ctx context.Context, tenantID uint64, userID str
 // user's own web chats. It excludes IM sessions (any im_channel_sessions
 // mapping, including soft-deleted ones), embed-widget sessions (same IM-null
 // row) and API-key sessions (surfaced only in the admin-only "api" bucket).
+// API traffic is recognised both by owner-id prefix (legacy key/principal
+// scopes) and by owner_auth_source, because a conversation owned by a real
+// users.id — an end user named by the caller's X-External-User-ID header —
+// would otherwise look like a personal web chat.
 // The user_id NULL check keeps legacy tenant-level web rows visible, since
 // "col NOT LIKE ?" is unknown (not true) for NULL.
 //
 // It expects sessions aliased as s and a
 // "LEFT JOIN im_channel_sessions ics ON ics.session_id = s.id".
 const webSessionPredicate = "ics.id IS NULL AND (s.description = '' OR s.description NOT LIKE ?) " +
+	"AND (s.owner_auth_source IS NULL OR s.owner_auth_source NOT LIKE 'api%') " +
 	"AND (s.user_id IS NULL OR (s.user_id NOT LIKE ? AND s.user_id NOT LIKE ?))"
 
 func webSessionPredicateArgs() []any {
@@ -196,6 +201,15 @@ func (r *sessionRepository) QueryPaged(
 		} else if q.UserID != "" {
 			db = db.Where("(s.user_id = ? OR s.user_id IS NULL OR s.user_id = '')", q.UserID)
 		}
+		// Exact owner filter for the admin console's per-user view. It is only
+		// applied when the service cleared the per-user scope (Admin+); the two
+		// scopes are mutually exclusive by construction.
+		if q.OwnerUserID != "" {
+			db = db.Where("s.user_id = ?", q.OwnerUserID)
+		}
+		if q.ExcludeAPISources {
+			db = db.Where("(s.owner_auth_source IS NULL OR s.owner_auth_source NOT LIKE 'api%')")
+		}
 		// Skill image maintenance runs in a real session so its transcript can
 		// be read back, but it is not a conversation. Excluding it here rather
 		// than in applySource is deliberate: a source branch only covers its
@@ -231,15 +245,17 @@ func (r *sessionRepository) QueryPaged(
 		case "":
 			return db
 		case types.SessionSourceAPI:
-			// Tenant-wide view of API-key sessions. Requests without an
-			// external identity use an api_tenant_key owner; requests with a
-			// direct-header or signed-token identity use api_external_user.
+			// Tenant-wide view of API-key sessions. Legacy rows identify
+			// themselves by owner-id prefix; rows owned by an end user named
+			// through X-External-User-ID carry a bare users.id and are found by
+			// their authenticated source instead.
 			// The service layer already enforced Admin+ and cleared the
 			// per-user scope for this source.
 			return db.Where(
-				"(s.user_id LIKE ? OR s.user_id LIKE ?)",
+				"(s.user_id LIKE ? OR s.user_id LIKE ? OR s.owner_auth_source LIKE ?)",
 				types.SessionOwnerAPITenantKeyPrefix+"%",
 				types.SessionOwnerAPIExternalUserPrefix+"%",
+				"api%",
 			)
 		case "web":
 			return db.Where(webSessionPredicate, webSessionPredicateArgs()...)
@@ -299,6 +315,43 @@ func (r *sessionRepository) QueryPaged(
 	}
 
 	return items, total, nil
+}
+
+// QueryOwners groups a tenant's API-key conversations by owner. It backs the
+// console's per-user filter list, so it uses the same bucket definition as the
+// "api" source branch: legacy owner-id prefixes plus rows whose authenticated
+// source is an API one (an end user named by X-External-User-ID owns a bare
+// users.id). The LEFT JOIN enriches real users with a display name; channel
+// scopes have no users row and keep the owner id as their label.
+func (r *sessionRepository) QueryOwners(
+	ctx context.Context, q *types.SessionListQuery,
+) ([]*types.SessionOwnerSummary, error) {
+	var rows []*types.SessionOwnerSummary
+	db := r.db.WithContext(ctx).
+		Table("sessions AS s").
+		Select(`s.user_id AS owner_id,
+			COALESCE(NULLIF(u.username, ''), '') AS display_name,
+			COALESCE(NULLIF(u.email, ''), '')    AS email,
+			COUNT(*)                            AS session_count,
+			MAX(s.updated_at)                   AS last_active_at`).
+		Joins("LEFT JOIN users AS u ON u.id = s.user_id").
+		Where("s.tenant_id = ? AND s.deleted_at IS NULL AND s.kind = ?", q.TenantID, q.Kind).
+		Where(
+			"(s.user_id LIKE ? OR s.user_id LIKE ? OR s.owner_auth_source LIKE ?)",
+			types.SessionOwnerAPITenantKeyPrefix+"%",
+			types.SessionOwnerAPIExternalUserPrefix+"%",
+			"api%",
+		).
+		Where(
+			"(s.description IS NULL OR s.description NOT LIKE ?)",
+			types.SkillMaintenanceSessionMarker+"%",
+		).
+		Group("s.user_id, u.id, u.username, u.email").
+		Order("last_active_at DESC")
+	if err := db.Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // SetPinned toggles is_pinned/pinned_at for a single session.

@@ -55,6 +55,28 @@ func TestSessionOwnerIDFromContextFallsBackToUserID(t *testing.T) {
 	}
 }
 
+// The X-External-User-ID path authorizes as an API key but owns the
+// conversation as the named end user, so the override must win over every
+// principal-derived scope.
+func TestSessionOwnerIDFromContextPrefersExplicitOwnerOverride(t *testing.T) {
+	ctx := WithPrincipal(context.Background(), Principal{Type: PrincipalAPITenant, ID: "7"})
+	ctx = context.WithValue(ctx, TenantIDContextKey, uint64(7))
+	ctx = context.WithValue(ctx, UserIDContextKey, "system-7")
+	ctx = WithTenantAPIKeyScope(ctx, TenantAPIKeyScope{KeyID: 99})
+	ctx = WithSessionOwnerUserID(ctx, " a108f8b2-7ac8-492e-a455-996c74238b63 ")
+
+	if got := SessionOwnerIDFromContext(ctx); got != "a108f8b2-7ac8-492e-a455-996c74238b63" {
+		t.Fatalf("SessionOwnerIDFromContext() = %q, want the external user id", got)
+	}
+}
+
+func TestWithSessionOwnerUserIDIgnoresBlank(t *testing.T) {
+	ctx := WithSessionOwnerUserID(context.Background(), "   ")
+	if _, ok := SessionOwnerUserIDFromContext(ctx); ok {
+		t.Fatal("blank override must not be recorded")
+	}
+}
+
 func TestSessionOwnerIDFromContextIsolatesTenantAPIKeys(t *testing.T) {
 	ctx := WithPrincipal(context.Background(), Principal{Type: PrincipalAPITenant, ID: "7"})
 	ctx = context.WithValue(ctx, TenantIDContextKey, uint64(7))

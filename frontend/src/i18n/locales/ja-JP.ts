@@ -620,6 +620,7 @@ export default {
     logoutSuccess: 'ログアウトしました',
     myChats: 'マイチャット',
     apiChats: 'APIセッション',
+    allUsers: 'すべてのユーザー',
     noSessions: '会話はまだありません'
   },
   chatHeader: {

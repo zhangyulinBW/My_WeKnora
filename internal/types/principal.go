@@ -198,7 +198,36 @@ func MCPOAuthPrincipalFromContext(ctx context.Context) Principal {
 // through to the raw user id ("mcp-<endpointID>"), which never matches the
 // stored owner ("mcp_endpoint:<tenantID>:<endpointID>"), so every ask call
 // failed with "failed to create user message: session not found".
+// WithSessionOwnerUserID overrides the sessions.user_id scope for this request.
+// The authorization principal is untouched: only the conversation's owner
+// changes, which is how a verified end-user identity supplied by a trusted
+// caller (X-External-User-ID on /ai/chat) gets its own conversations.
+func WithSessionOwnerUserID(ctx context.Context, userID string) context.Context {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, SessionOwnerUserIDContextKey, userID)
+}
+
+// SessionOwnerUserIDFromContext returns the override set by
+// WithSessionOwnerUserID, if any.
+func SessionOwnerUserIDFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	v, ok := ctx.Value(SessionOwnerUserIDContextKey).(string)
+	v = strings.TrimSpace(v)
+	if !ok || v == "" {
+		return "", false
+	}
+	return v, true
+}
+
 func SessionOwnerIDFromContext(ctx context.Context) string {
+	if override, ok := SessionOwnerUserIDFromContext(ctx); ok {
+		return override
+	}
 	if p, ok := PrincipalFromContext(ctx); ok {
 		switch p.Type {
 		case PrincipalAPIExternalUser, PrincipalEmbedSession, PrincipalMCPEndpoint:

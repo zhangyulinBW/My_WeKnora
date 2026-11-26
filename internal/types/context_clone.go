@@ -38,6 +38,11 @@ var contextCloneAcrossDetach = map[ContextKey]bool{
 	// session (SSE clone) must stamp the same source the request had.
 	PrincipalAuthSourceContextKey: true,
 	SystemAdminContextKey:         true,
+	// The conversation owner may differ from the principal (an API key acting
+	// for an end user named by X-External-User-ID). Detached work that writes
+	// messages or creates a session must keep that owner; losing it would file
+	// the row under the key's own scope and split one conversation in two.
+	SessionOwnerUserIDContextKey: true,
 	// TenantRoleContextKey: the caller's resolved role in the active tenant
 	// (PR 2 #1303). Must survive for the same reason as TenantIDContextKey —
 	// any handler that does `ctx := logger.CloneContext(c.Request.Context())`

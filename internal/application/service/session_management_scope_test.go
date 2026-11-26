@@ -15,13 +15,17 @@ import (
 func TestSessionManagementScope(t *testing.T) {
 	operations := []string{"update", "delete", "batch_delete"}
 	callers := []struct {
-		name      string
-		role      types.TenantRole
-		principal types.Principal
-		allowed   bool
+		name        string
+		role        types.TenantRole
+		principal   types.Principal
+		systemAdmin bool
+		allowed     bool
 	}{
-		{name: "owner", role: types.TenantRoleOwner, allowed: true},
-		{name: "admin", role: types.TenantRoleAdmin, allowed: true},
+		// Channel-managed rows are a platform-operator concern: a workspace
+		// Owner/Admin may no longer update or delete them.
+		{name: "owner", role: types.TenantRoleOwner},
+		{name: "admin", role: types.TenantRoleAdmin},
+		{name: "system_admin", role: types.TenantRoleOwner, systemAdmin: true, allowed: true},
 		{name: "contributor", role: types.TenantRoleContributor},
 		{name: "viewer", role: types.TenantRoleViewer},
 		{name: "missing_role"},
@@ -62,6 +66,9 @@ func TestSessionManagementScope(t *testing.T) {
 					ctx := context.WithValue(
 						testSessionScopeContext(1, "admin-user"), types.TenantRoleContextKey, caller.role,
 					)
+					if caller.systemAdmin {
+						ctx = context.WithValue(ctx, types.SystemAdminContextKey, true)
+					}
 					if caller.principal.Valid() {
 						ctx = types.WithPrincipal(ctx, caller.principal)
 					}
@@ -128,14 +135,25 @@ func TestSessionManagementScope(t *testing.T) {
 }
 
 func TestBatchDeleteSessionsManagementScopeMixedIDs(t *testing.T) {
-	for _, role := range []types.TenantRole{types.TenantRoleOwner, types.TenantRoleAdmin, types.TenantRoleContributor} {
-		t.Run(string(role), func(t *testing.T) {
+	for _, caller := range []struct {
+		role        types.TenantRole
+		systemAdmin bool
+	}{
+		{role: types.TenantRoleOwner},
+		{role: types.TenantRoleAdmin},
+		{role: types.TenantRoleContributor},
+		{role: types.TenantRoleOwner, systemAdmin: true},
+	} {
+		t.Run(string(caller.role)+map[bool]string{true: "/system_admin"}[caller.systemAdmin], func(t *testing.T) {
 			svc, db := newTestSessionService(t)
 			require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 			svc.messageRepo = deleteForkMessageRepo{}
 			cleanup := &sessionManagementCleanupState{}
 			svc.webSearchStateRepo = cleanup
-			ctx := context.WithValue(testSessionScopeContext(1, "alice"), types.TenantRoleContextKey, role)
+			ctx := context.WithValue(testSessionScopeContext(1, "alice"), types.TenantRoleContextKey, caller.role)
+			if caller.systemAdmin {
+				ctx = context.WithValue(ctx, types.SystemAdminContextKey, true)
+			}
 			rows := []types.Session{
 				{TenantID: 1, UserID: "alice", Title: "own"},
 				{TenantID: 1, UserID: "embed_session:1:channel:visitor", Title: "embed"},
@@ -147,14 +165,14 @@ func TestBatchDeleteSessionsManagementScopeMixedIDs(t *testing.T) {
 				rows[0].ID, rows[1].ID, rows[2].ID, rows[3].ID, "missing",
 			}))
 			expectedCleanup := []string{rows[0].ID}
-			if role.HasPermission(types.TenantRoleAdmin) {
+			if caller.systemAdmin {
 				expectedCleanup = append(expectedCleanup, rows[1].ID)
 			}
 			require.ElementsMatch(t, expectedCleanup, cleanup.ids)
 			for i, row := range rows {
 				var stored types.Session
 				require.NoError(t, db.Unscoped().First(&stored, "id = ?", row.ID).Error)
-				wantDeleted := i == 0 || (i == 1 && role.HasPermission(types.TenantRoleAdmin))
+				wantDeleted := i == 0 || (i == 1 && caller.systemAdmin)
 				require.Equal(t, wantDeleted, stored.DeletedAt.Valid, "session %s", row.Title)
 			}
 		})
@@ -228,6 +246,9 @@ func TestSessionManagementPropagatesStorageErrorsBeforeCleanup(t *testing.T) {
 				ctx := context.WithValue(
 					testSessionScopeContext(1, "alice"), types.TenantRoleContextKey, types.TenantRoleAdmin,
 				)
+				// The target row is channel-managed: only a system administrator
+				// reaches the repository, which is what this test exercises.
+				ctx = context.WithValue(ctx, types.SystemAdminContextKey, true)
 
 				var err error
 				switch operation {

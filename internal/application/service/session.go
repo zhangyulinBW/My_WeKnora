@@ -37,8 +37,7 @@ func loadSessionForManage(
 		return session, err
 	}
 	principal, ok := types.PrincipalFromContext(ctx)
-	if !ok || principal.Type != types.PrincipalWebUser ||
-		!types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
+	if !ok || principal.Type != types.PrincipalWebUser || !types.IsSystemAdminFromContext(ctx) {
 		return nil, apperrors.ErrSessionNotFound
 	}
 
@@ -72,9 +71,17 @@ func runtimeMayBypassAdminConsoleRead(
 	switch principal.Type {
 	case types.PrincipalIMUser:
 		return strings.TrimSpace(imPlatform) != ""
-	case types.PrincipalAPITenant, types.PrincipalAPIExternalUser:
+	case types.PrincipalAPITenant, types.PrincipalAPIExternalUser, types.PrincipalAPIPlatform:
+		// The row was loaded under this caller's own owner scope, so reading it
+		// is legitimate — but only for channel traffic: an end user named by
+		// X-External-User-ID owns a bare users.id now, and their personal web
+		// chats must stay out of an API key's reach.
 		ownerID := types.SessionOwnerIDFromContext(ctx)
-		return types.IsAPISessionOwnerID(session.UserID) && session.UserID == ownerID
+		if ownerID == "" || session.UserID != ownerID {
+			return false
+		}
+		return types.IsAPISessionOwnerID(session.UserID) ||
+			types.IsAPIAuthSource(session.OwnerAuthSource)
 	case types.PrincipalEmbedSession:
 		// An embed widget runs as a Viewer but is the legitimate owner of its own
 		// channel session (verified upstream by ensureEmbedSession, including the
@@ -87,25 +94,69 @@ func runtimeMayBypassAdminConsoleRead(
 	}
 }
 
+// isAPIKeyPrincipal reports whether the caller authenticated with an API key
+// (including the legacy external-principal flavour) rather than a console user.
+func isAPIKeyPrincipal(ctx context.Context) bool {
+	p, ok := types.PrincipalFromContext(ctx)
+	if !ok {
+		return false
+	}
+	switch p.Type {
+	case types.PrincipalAPITenant, types.PrincipalAPIExternalUser, types.PrincipalAPIPlatform:
+		return true
+	default:
+		return false
+	}
+}
+
+// isChannelPrincipal reports whether the caller itself IS a channel (API key,
+// IM identity, embed session, MCP endpoint) rather than a console user. Such a
+// caller may always list its own channel conversations; the tenant-wide view
+// still requires a system administrator.
+func isChannelPrincipal(ctx context.Context) bool {
+	p, ok := types.PrincipalFromContext(ctx)
+	if !ok {
+		return false
+	}
+	switch p.Type {
+	case types.PrincipalAPITenant, types.PrincipalAPIExternalUser, types.PrincipalAPIPlatform,
+		types.PrincipalIMUser, types.PrincipalEmbedSession, types.PrincipalMCPEndpoint:
+		return true
+	default:
+		return false
+	}
+}
+
 // loadSessionForRead loads a session honoring the caller's per-user scope, with
-// an Admin+ fallback that additionally permits reading tenant channel sessions
-// (API-key, IM, and embed) from the Web console. Non-admin callers must not
-// open channel-managed rows even when legacy empty user_id scope would match.
-// Chat runtime writes keep the strict owner scope and must not use this helper.
+// a system-administrator fallback that additionally permits reading tenant
+// channel sessions (API-key, IM, and embed) from the Web console. Non-admin
+// callers must not open channel-managed rows even when legacy empty user_id
+// scope would match. Chat runtime writes keep the strict owner scope and must
+// not use this helper.
 func loadSessionForRead(
 	ctx context.Context,
 	repo interfaces.SessionRepository,
 	tenantID uint64,
 	ownerID, sessionID string,
 ) (*types.Session, error) {
-	isAdmin := types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin)
+	// Channel traffic (API key, IM, embed) is a platform-operator view: only a
+	// system administrator may open it from the console, regardless of their
+	// workspace role. Owners/admins of a workspace no longer see colleague- or
+	// machine-generated conversations here.
+	isSystemAdmin := types.IsSystemAdminFromContext(ctx)
 
 	session, err := repo.Get(ctx, tenantID, ownerID, sessionID)
 	if err == nil {
 		imPlatform, _ := repo.GetIMPlatform(ctx, tenantID, sessionID)
-		if types.SessionRequiresAdminConsoleRead(session, imPlatform) &&
-			!isAdmin &&
-			!runtimeMayBypassAdminConsoleRead(ctx, session, imPlatform) {
+		if types.SessionRequiresAdminConsoleRead(session, imPlatform) {
+			if !isSystemAdmin && !runtimeMayBypassAdminConsoleRead(ctx, session, imPlatform) {
+				return nil, apperrors.ErrSessionNotFound
+			}
+		} else if isAPIKeyPrincipal(ctx) &&
+			!types.IsAPISessionOwnerID(session.UserID) && !types.IsAPIAuthSource(session.OwnerAuthSource) {
+			// The owner scope matched because the caller named that user, but
+			// this is a personal console conversation: an API key only sees
+			// channel traffic, never the end user's private web chats.
 			return nil, apperrors.ErrSessionNotFound
 		}
 		if imPlatform != "" {
@@ -116,7 +167,7 @@ func loadSessionForRead(
 	if !stderrors.Is(err, apperrors.ErrSessionNotFound) {
 		return session, err
 	}
-	if !isAdmin {
+	if !isSystemAdmin {
 		return nil, err
 	}
 	s, e := repo.GetByID(ctx, tenantID, sessionID)
@@ -400,21 +451,67 @@ func (s *sessionService) ListSessions(
 		return nil, apperrors.NewBadRequestError("invalid session kind")
 	}
 	query.TenantID = types.MustTenantIDFromContext(ctx)
-	// API / IM / embed source filters are tenant-wide admin views over channel
-	// traffic. Gate them behind Admin+ and drop the per-user owner scope so an
-	// Owner/admin can observe sessions that are otherwise isolated per key,
-	// visitor, or IM identity; everyone else stays scoped to their own principal.
+	// An API-key caller asking for "my sessions" means its own API
+	// conversations. Defaulting to the API bucket keeps the named end user's
+	// (or the default administrator's) private web chats out of an API
+	// response, which the personal "web" bucket would otherwise include.
+	if strings.TrimSpace(query.Source) == "" && isChannelPrincipal(ctx) {
+		query.Source = types.SessionSourceAPI
+	}
+
+	// API / IM / embed source filters are platform-operator views over channel
+	// traffic. A system administrator sees the whole tenant; the channel caller
+	// itself (API key, IM identity, embed session) still sees its own
+	// conversations; everyone else — including a workspace Owner/Admin — is
+	// refused, so a workspace owner cannot read colleague- or machine-generated
+	// conversations.
 	if query.Kind == types.SessionKindAssistant {
 		query.UserID = types.SessionOwnerIDFromContext(ctx)
 	} else if types.SessionListSourceRequiresAdmin(query.Source) {
-		if !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
+		switch {
+		case types.IsSystemAdminFromContext(ctx):
+			query.UserID = ""
+		case isChannelPrincipal(ctx) && types.SessionOwnerIDFromContext(ctx) != "":
+			query.UserID = types.SessionOwnerIDFromContext(ctx)
+		default:
 			return nil, apperrors.NewForbiddenError(
-				"listing channel sessions requires tenant admin or owner role",
+				"listing channel sessions requires a system administrator",
 			)
 		}
-		query.UserID = ""
 	} else if uid := types.SessionOwnerIDFromContext(ctx); uid != "" {
 		query.UserID = uid
+	}
+
+	// The unfiltered listing is the web console's default ("my chats") view.
+	// Keep API-origin conversations out of it: a row can now be owned by the
+	// viewer's users.id while still being channel traffic (an API key naming
+	// that user), and it must not shadow the API bucket. API-key callers are
+	// exempt — their own conversations are API-origin by definition.
+	if strings.TrimSpace(query.Source) == "" {
+		if p, ok := types.PrincipalFromContext(ctx); ok && p.Type == types.PrincipalWebUser {
+			query.ExcludeAPISources = true
+		}
+	}
+
+	// Exact-owner narrowing is a system-administrator affordance over the
+	// tenant-wide channel buckets (API / IM / embed). It never widens the
+	// personal "web" bucket: filtering that bucket is still limited to the
+	// caller's own chats, so private conversations stay private.
+	if owner := strings.TrimSpace(query.OwnerUserID); owner != "" {
+		if owner == types.SessionOwnerIDFromContext(ctx) {
+			query.UserID = owner
+		} else if types.SessionListSourceRequiresAdmin(query.Source) {
+			if !types.IsSystemAdminFromContext(ctx) {
+				return nil, apperrors.NewForbiddenError(
+					"filtering channel sessions requires a system administrator",
+				)
+			}
+			query.UserID = ""
+		} else {
+			return nil, apperrors.NewForbiddenError(
+				"filtering personal sessions by another owner is not supported",
+			)
+		}
 	}
 
 	items, total, err := s.sessionRepo.QueryPaged(ctx, query)
@@ -431,6 +528,28 @@ func (s *sessionService) ListSessions(
 
 	pagination := &types.Pagination{Page: query.Page, PageSize: query.PageSize}
 	return types.NewPageResult(total, pagination, items), nil
+}
+
+// ListSessionOwners lists the owners of channel (API-key) conversations in the
+// current tenant, for the console's per-user filter under the source tabs.
+// Admin+ only: it exposes who has been talking to the platform.
+func (s *sessionService) ListSessionOwners(
+	ctx context.Context, query *types.SessionListQuery,
+) ([]*types.SessionOwnerSummary, error) {
+	if query == nil {
+		query = &types.SessionListQuery{}
+	}
+	if !types.IsValidSessionKind(query.Kind) {
+		return nil, apperrors.NewBadRequestError("invalid session kind")
+	}
+	if !types.IsSystemAdminFromContext(ctx) {
+		return nil, apperrors.NewForbiddenError(
+			"listing session owners requires a system administrator",
+		)
+	}
+	query.TenantID = types.MustTenantIDFromContext(ctx)
+	query.UserID = ""
+	return s.sessionRepo.QueryOwners(ctx, query)
 }
 
 // CountSessionsBySource returns the total session count for a source filter

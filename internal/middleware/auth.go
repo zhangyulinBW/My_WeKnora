@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -34,7 +35,7 @@ var (
 
 // 无需认证的API列表
 var noAuthAPI = map[string][]string{
-	"/health":                 {"GET"},
+	"/health": {"GET"},
 	//增加"/swagger/*": {"GET", "HEAD"}，允许访问Swagger文档
 	"/swagger/*":              {"GET", "HEAD"},
 	"/api/v1/auth/register":   {"POST"},
@@ -604,6 +605,91 @@ func attachAPIKeyAuthContext(
 		}
 	}
 	applyAuthSession(c, session)
+
+	// Chat surfaces let an API-key caller name the end user it acts for through
+	// X-External-User-ID: the conversation owner becomes that users.id
+	// (auto-provisioned on first use) and omitting the header attributes it to
+	// the default administrator. Scoped to chat/session/message routes so
+	// knowledge-base and admin APIs keep their existing attribution, and
+	// skipped when the tenant enabled the legacy external-principal mode —
+	// that mode assigns the same header name a different id space.
+	if chatSessionIdentityPath(c.FullPath()) && !usesLegacyExternalPrincipal(t) {
+		applyChatSessionIdentity(c, userService, tenantID)
+	}
+}
+
+// chatSessionIdentityPath reports whether the route owns conversations, where
+// an API-key caller may act on behalf of an end user.
+func chatSessionIdentityPath(fullPath string) bool {
+	switch {
+	case fullPath == "/api/v1/ai/chat",
+		strings.HasPrefix(fullPath, "/api/v1/sessions"),
+		strings.HasPrefix(fullPath, "/api/v1/messages"):
+		return true
+	default:
+		return false
+	}
+}
+
+// usesLegacyExternalPrincipal reports whether the workspace maps API-key
+// requests to an external principal (direct header / signed token). Those
+// tenants keep their existing per-principal session scoping.
+func usesLegacyExternalPrincipal(t *types.Tenant) bool {
+	if t == nil || t.APIPrincipalConfig == nil {
+		return false
+	}
+	switch t.APIPrincipalConfig.Mode {
+	case types.APIPrincipalModeDirect, types.APIPrincipalModeSignedToken:
+		return true
+	default:
+		return false
+	}
+}
+
+// applyChatSessionIdentity resolves the conversation owner for a chat-surface
+// API-key request and records it on the request context. On failure it writes
+// the response and aborts so the caller returns false.
+func applyChatSessionIdentity(c *gin.Context, userService interfaces.UserService, tenantID uint64) {
+	if userService == nil {
+		return
+	}
+	ctx := c.Request.Context()
+	source := types.PrincipalAuthSourceFromContext(ctx)
+
+	var (
+		user *types.User
+		err  error
+	)
+	if externalID := strings.TrimSpace(c.GetHeader(defaultExternalUserIDHeader)); externalID != "" {
+		user, err = userService.EnsureExternalUser(ctx, tenantID, externalID)
+		source = types.AuthSourceAPIDirectHeader
+	} else {
+		user, err = userService.GetAIAdminUser(ctx, tenantID)
+	}
+	if err != nil || user == nil {
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, service.ErrExternalUserIDInvalid):
+			status = http.StatusBadRequest
+		case errors.Is(err, service.ErrExternalUserTenantMismatch),
+			errors.Is(err, service.ErrExternalUserInactive):
+			status = http.StatusForbidden
+		}
+		message := "failed to resolve conversation owner"
+		if err != nil {
+			message = err.Error()
+		}
+		logger.Warnf(ctx, "[auth] chat session identity rejected: %v", err)
+		c.JSON(status, gin.H{"error": message})
+		c.Abort()
+		return
+	}
+
+	ctx = types.WithSessionOwnerUserID(ctx, user.ID)
+	if source != "" {
+		ctx = types.WithPrincipalAuthSource(ctx, source)
+	}
+	c.Request = c.Request.WithContext(ctx)
 }
 
 func resolveAPIPrincipal(

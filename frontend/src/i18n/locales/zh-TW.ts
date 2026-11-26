@@ -9390,6 +9390,7 @@ export default {
     logoutSuccess: '已登出',
     myChats: '我的對話',
     apiChats: 'API 會話',
+    allUsers: '全部使用者',
     noSessions: '暫無對話'
   },
   // 圖片屬性的展示文案，按屬性名索引（後端登錄檔給出屬性名，這裡只做翻譯）。

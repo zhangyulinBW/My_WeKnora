@@ -74,6 +74,10 @@ type AIChatHandler struct {
 	// intents 是意图注册表：意图分类结果 -> 对应处理逻辑（见 intent.go）。
 	intents *intentRegistry
 
+	// userService 解析 /ai/chat 的终端用户身份（X-External-User-ID）并在首次
+	// 出现时创建虚拟账号；未携带时解析默认管理员（见 caller_identity.go）。
+	userService interfaces.UserService
+
 	// mu 保护 actions 的并发读写；actions 记录搜索任务待处理状态（见 search.go）。
 	mu      sync.Mutex
 	actions map[string]*pendingAction
@@ -91,6 +95,7 @@ func NewAIChatHandler(
 	documentReader interfaces.DocumentReader,
 	imageResolver *docparser.ImageResolver,
 	temporaryDocuments interfaces.TemporaryDocumentService,
+	userService interfaces.UserService,
 	cfg *config.Config,
 ) *AIChatHandler {
 	h := &AIChatHandler{
@@ -108,6 +113,7 @@ func NewAIChatHandler(
 			modelService,
 		),
 		temporaryDocuments: temporaryDocuments,
+		userService:        userService,
 		config:             cfg,
 		intents:            newIntentRegistry(),
 		actions:            make(map[string]*pendingAction),
@@ -156,6 +162,14 @@ func (h *AIChatHandler) Chat(c *gin.Context) {
 	normalizeSearchFields(req.SearchFields)
 
 	tenantID := types.MustTenantIDFromContext(ctx)
+
+	// API key 调用可携带终端用户身份（X-External-User-ID）：会话按该 users.id
+	// 归属，未携带时归属默认系统管理员。Web 用户/渠道主体保持自己的作用域。
+	ctx, err := h.applyCallerIdentity(c, ctx, tenantID)
+	if err != nil {
+		c.JSON(identityErrorStatus(err), gin.H{"error": err.Error()})
+		return
+	}
 
 	agent, err := h.resolveAgent(ctx)
 	if err != nil {

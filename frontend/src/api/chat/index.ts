@@ -44,13 +44,30 @@ export async function transcribeVoice(
   return postUpload("/api/v1/sessions/transcriptions", form, undefined, { timeout: 120000 });
 }
 
-export async function getSessionsList(page: number, page_size: number, source?: string, kind?: SessionKind) {
+export async function getSessionsList(
+  page: number,
+  page_size: number,
+  source?: string,
+  kind?: SessionKind,
+  owner?: string,
+) {
   const params = new URLSearchParams({ page: String(page), page_size: String(page_size) });
   if (source) {
     params.set("source", source);
   }
   if (kind) params.set("kind", kind);
+  // Admin-only narrowing under a channel source tab: one end user (users.id).
+  if (owner) params.set("owner", owner);
   return get(`/api/v1/sessions?${params.toString()}`);
+}
+
+/** Owners of channel (API-key) conversations, for the per-user filter. */
+export async function getSessionOwners(source?: string, kind?: SessionKind) {
+  const params = new URLSearchParams();
+  if (source) params.set("source", source);
+  if (kind) params.set("kind", kind);
+  const qs = params.toString();
+  return get(`/api/v1/sessions/owners${qs ? `?${qs}` : ""}`);
 }
 
 export async function pinSession(session_id: string) {

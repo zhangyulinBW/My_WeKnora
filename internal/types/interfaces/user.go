@@ -34,6 +34,15 @@ type UserService interface {
 	GetUserByUsername(ctx context.Context, username string) (*types.User, error)
 	// GetUserByTenantID gets the first user (owner) of a tenant
 	GetUserByTenantID(ctx context.Context, tenantID uint64) (*types.User, error)
+	// EnsureExternalUser resolves the end user identified by an external id
+	// supplied by a trusted API-key caller (X-External-User-ID), creating a
+	// tenant-scoped virtual account on first use. Virtual accounts have no
+	// tenant_members row and an unusable password.
+	EnsureExternalUser(ctx context.Context, tenantID uint64, userID string) (*types.User, error)
+	// GetAIAdminUser resolves the default conversation owner for API-key
+	// traffic without an end-user identity: the earliest active system admin,
+	// falling back to the workspace's primary user.
+	GetAIAdminUser(ctx context.Context, tenantID uint64) (*types.User, error)
 	// UpdateUser updates user data without changing account status; use SetUserActive for that.
 	UpdateUser(ctx context.Context, user *types.User) error
 	// DeleteUser deletes a user

@@ -12,6 +12,14 @@ import (
 	"gorm.io/gorm"
 )
 
+// testSystemAdminContext models a platform system administrator who is also
+// the workspace owner — role alone must not be what opens channel traffic.
+func testSystemAdminContext(tenantID uint64, userID string) context.Context {
+	ctx := testSessionScopeContext(tenantID, userID)
+	ctx = context.WithValue(ctx, types.TenantRoleContextKey, types.TenantRoleOwner)
+	return context.WithValue(ctx, types.SystemAdminContextKey, true)
+}
+
 func testSessionScopeContext(tenantID uint64, userID string) context.Context {
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, tenantID)
 	if userID != "" {
@@ -223,7 +231,7 @@ func TestGetSessionAllowsAdminToOpenAPIKeySessions(t *testing.T) {
 	require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
 
 	// An admin can open the API-key session.
-	adminCtx := context.WithValue(testSessionScopeContext(1, "alice"), types.TenantRoleContextKey, types.TenantRoleAdmin)
+	adminCtx := testSystemAdminContext(1, "alice")
 	got, err := svc.GetSession(adminCtx, apiSession.ID)
 	require.NoError(t, err)
 	require.Equal(t, apiSession.ID, got.ID)
@@ -243,11 +251,10 @@ func TestGetOwnedSessionDeniesAdminOnAPIKeySessions(t *testing.T) {
 	}
 	require.NoError(t, db.Create(apiSession).Error)
 
-	adminCtx := context.WithValue(
-		testSessionScopeContext(1, "alice"), types.TenantRoleContextKey, types.TenantRoleAdmin,
-	)
+	adminCtx := testSystemAdminContext(1, "alice")
 
-	// The read path lets an admin open the API-key session (folder navigation)...
+	// The read path lets a system administrator open the API-key session
+	// (folder navigation)...
 	got, err := svc.GetSession(adminCtx, apiSession.ID)
 	require.NoError(t, err)
 	require.Equal(t, apiSession.ID, got.ID)
@@ -258,7 +265,7 @@ func TestGetOwnedSessionDeniesAdminOnAPIKeySessions(t *testing.T) {
 	require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
 }
 
-func TestListSessionsAPISourceRequiresAdminAndReturnsAllKeys(t *testing.T) {
+func TestListSessionsAPISourceRequiresSystemAdminAndReturnsAllKeys(t *testing.T) {
 	svc, db := newTestSessionService(t)
 	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 
@@ -283,14 +290,24 @@ func TestListSessionsAPISourceRequiresAdminAndReturnsAllKeys(t *testing.T) {
 	require.ErrorAs(t, err, &appErr)
 	require.Equal(t, apperrors.ErrForbidden, appErr.Code)
 
-	// An admin sees every API-key session in the tenant, not just their own.
-	adminCtx := context.WithValue(testSessionScopeContext(1, "alice"), types.TenantRoleContextKey, types.TenantRoleAdmin)
+	// A workspace OWNER is still not a platform operator: channel traffic is
+	// reserved for system administrators.
+	ownerCtx := context.WithValue(
+		testSessionScopeContext(1, "alice"), types.TenantRoleContextKey, types.TenantRoleOwner,
+	)
+	_, err = svc.ListSessions(ownerCtx, &types.SessionListQuery{Source: types.SessionSourceAPI})
+	require.Error(t, err)
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, apperrors.ErrForbidden, appErr.Code)
+
+	// A system administrator sees every API-key session in the tenant.
+	adminCtx := testSystemAdminContext(1, "alice")
 	result, err := svc.ListSessions(adminCtx, &types.SessionListQuery{Source: types.SessionSourceAPI})
 	require.NoError(t, err)
 	require.EqualValues(t, 3, result.Total)
 }
 
-func TestGetSessionAllowsAdminToReadAPIExternalUserSession(t *testing.T) {
+func TestGetSessionAllowsSystemAdminToReadAPIExternalUserSession(t *testing.T) {
 	svc, db := newTestSessionService(t)
 	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 
@@ -305,7 +322,7 @@ func TestGetSessionAllowsAdminToReadAPIExternalUserSession(t *testing.T) {
 	_, err := svc.GetSession(viewerCtx, apiSession.ID)
 	require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
 
-	adminCtx := context.WithValue(viewerCtx, types.TenantRoleContextKey, types.TenantRoleAdmin)
+	adminCtx := context.WithValue(viewerCtx, types.SystemAdminContextKey, true)
 	got, err := svc.GetSession(adminCtx, apiSession.ID)
 	require.NoError(t, err)
 	require.Equal(t, apiSession.ID, got.ID)
@@ -328,7 +345,7 @@ func TestListSessionsIMSourceRequiresAdmin(t *testing.T) {
 	require.ErrorAs(t, err, &appErr)
 	require.Equal(t, apperrors.ErrForbidden, appErr.Code)
 
-	adminCtx := context.WithValue(testSessionScopeContext(1, "alice"), types.TenantRoleContextKey, types.TenantRoleAdmin)
+	adminCtx := testSystemAdminContext(1, "alice")
 	result, err := svc.ListSessions(adminCtx, &types.SessionListQuery{Source: "feishu"})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, result.Total)
@@ -353,7 +370,7 @@ func TestListSessionsEmbedSourceRequiresAdmin(t *testing.T) {
 	require.ErrorAs(t, err, &appErr)
 	require.Equal(t, apperrors.ErrForbidden, appErr.Code)
 
-	adminCtx := context.WithValue(testSessionScopeContext(1, "alice"), types.TenantRoleContextKey, types.TenantRoleAdmin)
+	adminCtx := testSystemAdminContext(1, "alice")
 	result, err := svc.ListSessions(adminCtx, &types.SessionListQuery{Source: "embed:ch-1"})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, result.Total)
@@ -373,7 +390,7 @@ func TestGetSessionDeniesViewerOnIMSession(t *testing.T) {
 	_, err := svc.GetSession(viewerCtx, imSession.ID)
 	require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
 
-	adminCtx := context.WithValue(testSessionScopeContext(1, "alice"), types.TenantRoleContextKey, types.TenantRoleAdmin)
+	adminCtx := testSystemAdminContext(1, "alice")
 	got, err := svc.GetSession(adminCtx, imSession.ID)
 	require.NoError(t, err)
 	require.Equal(t, imSession.ID, got.ID)
@@ -521,3 +538,33 @@ type testListSessionsIMChannelSession struct {
 }
 
 func (testListSessionsIMChannelSession) TableName() string { return "im_channel_sessions" }
+
+// An API key acting for an end user must be able to read back the conversations
+// it created for that user (owner is a bare users.id, not a channel prefix),
+// while the same user's private console chats stay out of reach.
+func TestGetSessionAPIKeyReadsOwnExternalUserSessionOnly(t *testing.T) {
+	svc, db := newTestSessionService(t)
+
+	apiSession := &types.Session{
+		TenantID: 1, UserID: "demo-user-0001", Title: "api",
+		OwnerAuthSource: types.AuthSourceAPIDirectHeader,
+	}
+	webSession := &types.Session{
+		TenantID: 1, UserID: "demo-user-0001", Title: "web",
+		OwnerAuthSource: types.AuthSourceWeb,
+	}
+	require.NoError(t, db.Create(apiSession).Error)
+	require.NoError(t, db.Create(webSession).Error)
+
+	ctx := testSessionScopeContext(1, "demo-user-0001")
+	ctx = context.WithValue(ctx, types.TenantRoleContextKey, types.TenantRoleViewer)
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalAPITenant, ID: "1"})
+	ctx = types.WithSessionOwnerUserID(ctx, "demo-user-0001")
+
+	got, err := svc.GetSession(ctx, apiSession.ID)
+	require.NoError(t, err)
+	require.Equal(t, apiSession.ID, got.ID)
+
+	_, err = svc.GetSession(ctx, webSession.ID)
+	require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
+}
