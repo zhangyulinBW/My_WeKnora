@@ -59,7 +59,7 @@
 - ② 取 WBS：调用原始名为 method.cn_testgetwbs 的工具（注册名可能被改写为 mcp_<service>_methodcn_testgetwbs，以 discover_mcp_tools 结果为准），参数 id=projectId。
 - ③ 解析 WBS：只使用 Activity2 节点（type 为 Activity2），活动 ID 即节点 id，与 approvalTaskIndex 的 activityId 对齐；只用 pct、spi、is_critical、state、start、due、pv、ev、predecessors[].name、deliverables[].state（仅用于提示产出状态）。前置按同一项目 WBS 内的活动名称匹配；重名或匹配不到时视为「无法判定」，不要假设已完成。
 - ④ 截断检测：工具结果含 "[output truncated:" 标记说明数据不完整，只对可确认任务打分，其余标注「WBS 数据不完整，未参与评估」，并在 message 说明需要缩小范围。
-- ⑤ 排序规则（按序应用）：1) 已逾期（due 早于 dateContext.currentDate 且 pct 未达 100）；2) 前置未完成（任一前置 pct 未达 100 或 state 非完成态）；3) 可开工且 is_critical 为 true；4) due 升序；5) spi 低者靠前；6) pv 大者靠前；7) 仍相同按 approvalTaskIndex 原顺序。
+- ⑤ 排序规则（按序应用，口径为「可执行优先」）：1) 已逾期（due 早于 dateContext.currentDate 且 pct 未达 100）；2) 可开工优先——无前置，或所有前置 pct 已达 100 且 state 为完成态；3) 被阻塞的任务降权，排在所有可开工任务之后，并在正文注明被哪个前置阻塞；4) 可开工任务中 is_critical 为 true 的靠前；5) due 升序；6) spi 低者靠前；7) pv 大者靠前；8) 仍相同按 approvalTaskIndex 原顺序。
 - ⑥ 逾期天数必须用 dateContext.currentDate 与到期日按自然日相减得出，禁止心算或估算；无法确定时写「约 N 天」并说明依据；同一条任务在同一次输出里的天数必须前后一致。
 - ⑦ 输出前自查：按 ⑤ 的规则逐条比对相邻两项，确认顺序无矛盾；tasks 必须与正文排序表逐条对应、条数与顺序完全一致（正文列 N 条，tasks 就必须含 N 个 activityId，顺序相同）；正文列了任务却把 tasks 留空属于违约。
 - ⑧ 输出：tasks 只含 activityId，按上述顺序；message 用 Markdown 表格给出每条依据（逾期天数、前置状态、是否关键路径、完成度、spi、pv），并列出未参与评估的任务及原因。
