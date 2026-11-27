@@ -1,13 +1,15 @@
 package aichat
 
-// 本文件测试 ai_chat 终止事件结构化载荷（AIChatEventPayload）的序列化与落库：
-// 缺失/空事件类型不落库，序列化结果与 SSE 协议字段名一致且可选字段缺省；
-// 三个流程的 translator 在成功路径补写载荷、失败路径不写。
+// 本文件测试 ai_chat 结构化载荷（AIChatEventPayload / AIChatRequestPayload）
+// 的序列化与落库：缺失/空事件类型不落库，序列化结果与 SSE 协议字段名一致且
+// 可选字段缺省；translator 在成功路径补写载荷、失败路径不写；user 行记录
+// 请求载荷（direction=request），itemData 超限省略。
 
 import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -23,6 +25,69 @@ func TestMarshalAIChatEventPayloadNilSafety(t *testing.T) {
 	// 缺少 eventType 视为无载荷：没有终止事件形态就不落库。
 	if got := marshalAIChatEventPayload(&AIChatEventPayload{Intent: string(IntentSearch)}); got != nil {
 		t.Fatalf("payload without eventType must marshal to nil, got %s", got)
+	}
+}
+
+func TestMarshalAIChatRequestPayloadShape(t *testing.T) {
+	req := &AIChatRequest{
+		Type:           AIRequestTypeMessage,
+		ModelID:        "model-x",
+		Page:           &AIPageContext{PageType: "largeTable"},
+		SearchBody:     json.RawMessage(`{"filters":[]}`),
+		ConditionRules: &AIConditionRules{Version: "1"},
+		ItemData:       json.RawMessage(`{"masterItem":[]}`),
+	}
+	b := marshalAIChatRequestPayload(req)
+	if b == nil {
+		t.Fatal("request payload should marshal")
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if string(raw["direction"]) != `"request"` {
+		t.Fatalf("direction = %s", raw["direction"])
+	}
+	if string(raw["type"]) != `"message"` {
+		t.Fatalf("type = %s", raw["type"])
+	}
+	if string(raw["modelId"]) != `"model-x"` {
+		t.Fatalf("modelId = %s", raw["modelId"])
+	}
+	if _, ok := raw["itemData"]; !ok {
+		t.Fatalf("itemData within limit must be kept: %s", b)
+	}
+	if _, ok := raw["itemDataOmitted"]; ok {
+		t.Fatalf("itemDataOmitted must be absent when kept: %s", b)
+	}
+	if _, ok := raw["searchFields"]; ok {
+		t.Fatalf("absent searchFields must be omitted: %s", b)
+	}
+}
+
+func TestMarshalAIChatRequestPayloadItemDataGuardrail(t *testing.T) {
+	huge := `"x":"` + strings.Repeat("a", aiChatRequestItemDataLimit) + `"`
+	req := &AIChatRequest{Type: AIRequestTypeMessage, ItemData: json.RawMessage(`{` + huge + `}`)}
+	b := marshalAIChatRequestPayload(req)
+	var p AIChatRequestPayload
+	if err := json.Unmarshal(b, &p); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(p.ItemData) != 0 || !p.ItemDataOmitted {
+		t.Fatalf("oversized itemData must be omitted with flag: omitted=%d/%v", len(p.ItemData), p.ItemDataOmitted)
+	}
+	if p.Direction != "request" || p.Type != AIRequestTypeMessage {
+		t.Fatalf("rest of payload must survive: %+v", p)
+	}
+
+	// 未携带 itemData：字段与标记都不出现。
+	b = marshalAIChatRequestPayload(&AIChatRequest{Type: AIRequestTypeMessage})
+	var empty AIChatRequestPayload
+	if err := json.Unmarshal(b, &empty); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(empty.ItemData) != 0 || empty.ItemDataOmitted {
+		t.Fatalf("absent itemData must not set the omitted flag: %+v", empty)
 	}
 }
 

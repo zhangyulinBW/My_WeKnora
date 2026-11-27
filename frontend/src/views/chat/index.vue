@@ -124,6 +124,8 @@
                                     @fork="handleFork"
                                     @rewind="handleRewind">
                                 </usermsg>
+                                <AiChatPayloadPanel v-if="session.ai_chat_payload"
+                                    :payload="session.ai_chat_payload" />
                             </div>
                             <div v-if="session.role == 'assistant' && shouldRenderAssistantMessage(session)"
                                 class="message-row"

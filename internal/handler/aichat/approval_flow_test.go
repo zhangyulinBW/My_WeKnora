@@ -176,6 +176,21 @@ func TestApprovalFlowEndToEndWithRealPayload(t *testing.T) {
 		t.Fatalf("persisted roles = %v", roles)
 	}
 
+	// user 行携带请求载荷（direction=request），与 assistant 行的终止事件
+	// 载荷同列共存、方向判别。
+	for _, m := range msgSvc.created {
+		if m.Role != "user" {
+			continue
+		}
+		var reqPayload AIChatRequestPayload
+		if err := json.Unmarshal(m.AIStructuredPayload, &reqPayload); err != nil {
+			t.Fatalf("decode user request payload: %v (raw: %s)", err, m.AIStructuredPayload)
+		}
+		if reqPayload.Direction != "request" || reqPayload.Type != AIRequestTypeMessage {
+			t.Fatalf("request payload direction/type = %s/%s", reqPayload.Direction, reqPayload.Type)
+		}
+	}
+
 	// 结构化载荷落库：第二次助手消息更新携带与事件同构的草案 JSON；
 	// Content 全程保持正文纯文本。
 	if len(msgSvc.updated) != 2 {

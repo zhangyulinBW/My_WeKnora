@@ -303,6 +303,71 @@ func marshalAIChatEventPayload(p *AIChatEventPayload) types.JSON {
 	return types.JSON(b)
 }
 
+// aiChatRequestItemDataLimit 是请求载荷中 itemData 的单轮体积上限（字节）。
+// largeTable / 项目页的 itemData 可达上百 KB，逐轮全量落库会放大 messages
+// 表与 load 响应体积；超限时省略并置 itemDataOmitted=true。最新 itemData
+// 快照本就由 start / approval_context 行承载，审计语义仍然完整。
+const aiChatRequestItemDataLimit = 64 << 10
+
+// AIChatRequestPayload 是 ai_chat 请求的结构化载荷落库形态，写在 user 消息
+// 行的 ai_chat_payload 列——与 assistant 行的 AIChatEventPayload 同列，靠
+// direction 字段判别方向。记录该轮请求实际携带/生效的结构化上下文，供历史
+// 回放审计「那一轮发了什么」。images/attachments 的 base64 一律不入列
+// （已作为 processedImages/Attachments 正规落库）。
+type AIChatRequestPayload struct {
+	// Direction 固定为 "request"，前端据此区分请求/返回载荷。
+	Direction string `json:"direction"`
+	// Type 是请求阶段标识（message / search_context）。
+	Type string `json:"type"`
+	// ModelID 是该轮请求指定的对话模型（可能为空）。
+	ModelID string         `json:"modelId,omitempty"`
+	Page    *AIPageContext `json:"page,omitempty"`
+	// SearchFields / SearchBody / ConditionRules 是搜索流程的结构化上下文。
+	SearchFields   []AISearchField   `json:"searchFields,omitempty"`
+	SearchBody     json.RawMessage   `json:"searchBody,omitempty"`
+	ConditionRules *AIConditionRules `json:"conditionRules,omitempty"`
+	// ApprovalTaskIndex 是流程签审 / 项目页的任务索引（整体替换语义）。
+	ApprovalTaskIndex json.RawMessage `json:"approvalTaskIndex,omitempty"`
+	// AdditionalItems 是与 itemdata 同级的额外资讯。
+	AdditionalItems json.RawMessage `json:"additionalItems,omitempty"`
+	// ItemData 是该轮的页面数据载荷；超过 aiChatRequestItemDataLimit 时省略
+	// 并置 ItemDataOmitted=true（最新快照在 start / approval_context 行）。
+	ItemData        json.RawMessage `json:"itemData,omitempty"`
+	ItemDataOmitted bool            `json:"itemDataOmitted,omitempty"`
+}
+
+// marshalAIChatRequestPayload 把本轮请求序列化为可落库的 types.JSON。
+// 序列化失败返回 nil——载荷落库是历史回放的增强能力，不允许阻断请求处理。
+func marshalAIChatRequestPayload(req *AIChatRequest) types.JSON {
+	if req == nil {
+		return nil
+	}
+	p := &AIChatRequestPayload{
+		Direction:         "request",
+		Type:              req.Type,
+		ModelID:           req.ModelID,
+		Page:              req.Page,
+		SearchFields:      req.SearchFields,
+		SearchBody:        req.SearchBody,
+		ConditionRules:    req.ConditionRules,
+		ApprovalTaskIndex: req.ApprovalTaskIndex,
+		AdditionalItems:   req.AdditionalItems,
+	}
+	switch {
+	case len(req.ItemData) == 0:
+		// 未携带 itemData：字段省略（回填自快照的值不算请求载荷，快照行可查）。
+	case len(req.ItemData) > aiChatRequestItemDataLimit:
+		p.ItemDataOmitted = true
+	default:
+		p.ItemData = req.ItemData
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return nil
+	}
+	return types.JSON(b)
+}
+
 // AI event `type` values.
 const (
 	AIEventAnswerChunk                  = "answer_chunk"

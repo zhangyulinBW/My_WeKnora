@@ -4555,6 +4555,8 @@ export default {
     thinking: 'Thinking...',
     thinkingAlt: 'Thinking in progress',
     aiStructuredData: 'AI structured data',
+    aiRequestPayload: 'AI request payload',
+    aiResponsePayload: 'AI response payload',
     conversationTime: {
       today: 'Today {time}',
       yesterday: 'Yesterday {time}',

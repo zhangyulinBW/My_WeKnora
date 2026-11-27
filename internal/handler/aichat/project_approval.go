@@ -403,14 +403,15 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 	// 携带图片/附件（见 intent.go 的路由例外），随用户消息持久化，多轮历史
 	// 构建器可重新拼进上下文。
 	if _, err := h.messageService.CreateMessage(ctx, &types.Message{
-		SessionID:   session.ID,
-		Role:        "user",
-		Content:     req.Message,
-		RequestID:   req.RequestID,
-		IsCompleted: true,
-		CreatedAt:   time.Now(),
-		Images:      req.processedImages,
-		Attachments: req.processedAttachments,
+		SessionID:           session.ID,
+		Role:                "user",
+		Content:             req.Message,
+		RequestID:           req.RequestID,
+		IsCompleted:         true,
+		CreatedAt:           time.Now(),
+		Images:              req.processedImages,
+		Attachments:         req.processedAttachments,
+		AIStructuredPayload: marshalAIChatRequestPayload(req),
 	}); err != nil {
 		h.writeEvent(c, h.errorEvent(req, "failed to persist user message: "+err.Error(), AIErrorCodeProjectApprovalDraft))
 		return

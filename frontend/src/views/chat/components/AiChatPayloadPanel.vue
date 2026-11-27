@@ -4,7 +4,7 @@
       <summary class="ai-payload-panel__summary">
         <t-icon name="code" size="14px" class="ai-payload-panel__icon" />
         <span class="ai-payload-panel__label">{{ label }}</span>
-        <span v-if="eventType" class="ai-payload-panel__tag">{{ eventType }}</span>
+        <span v-if="tagText" class="ai-payload-panel__tag">{{ tagText }}</span>
       </summary>
       <pre class="ai-payload-panel__pre">{{ prettyJson }}</pre>
     </details>
@@ -15,16 +15,18 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 
-// ai_chat 终止事件的结构化载荷（ai_chat_payload 列）：官方历史接口随
-// assistant 消息返回，本组件以折叠面板展示其 JSON，供刷新后回放查看。
+// ai_chat 结构化载荷（ai_chat_payload 列）：官方历史接口随消息返回，
+// 本组件以折叠面板展示其 JSON。assistant 行是终止事件载荷（返回），
+// user 行是请求载荷（direction=request），label/tag 按方向区分。
 const props = defineProps({
   payload: { type: Object, default: null },
 });
 
 const { t } = useI18n();
 
-const eventType = computed(() => String(props.payload?.eventType || ''));
-const label = computed(() => t('chat.aiStructuredData'));
+const isRequest = computed(() => props.payload?.direction === 'request');
+const label = computed(() => (isRequest.value ? t('chat.aiRequestPayload') : t('chat.aiResponsePayload')));
+const tagText = computed(() => String(props.payload?.eventType || props.payload?.type || ''));
 const prettyJson = computed(() => {
   try {
     return JSON.stringify(props.payload, null, 2);

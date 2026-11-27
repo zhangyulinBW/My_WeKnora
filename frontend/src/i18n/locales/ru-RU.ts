@@ -5172,6 +5172,8 @@ export default {
     thinking: 'Думаю...',
     thinkingAlt: 'Обдумывание...',
     aiStructuredData: 'Структурированные данные ИИ',
+    aiRequestPayload: 'Данные запроса ИИ',
+    aiResponsePayload: 'Данные ответа ИИ',
     conversationTime: {
       today: 'Сегодня {time}',
       yesterday: 'Вчера {time}',

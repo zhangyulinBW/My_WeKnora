@@ -70,14 +70,15 @@ func (h *AIChatHandler) handleSkillTurn(
 	// 持久化用户消息（附件随消息落库；AgentQA 会把附件预置进会话沙箱的
 	// /workspace/input，供技能脚本读取）。
 	if _, err := h.messageService.CreateMessage(ctx, &types.Message{
-		SessionID:   session.ID,
-		Role:        "user",
-		Content:     req.Message,
-		RequestID:   req.RequestID,
-		IsCompleted: true,
-		CreatedAt:   time.Now(),
-		Images:      req.processedImages,
-		Attachments: req.processedAttachments,
+		SessionID:           session.ID,
+		Role:                "user",
+		Content:             req.Message,
+		RequestID:           req.RequestID,
+		IsCompleted:         true,
+		CreatedAt:           time.Now(),
+		Images:              req.processedImages,
+		Attachments:         req.processedAttachments,
+		AIStructuredPayload: marshalAIChatRequestPayload(req),
 	}); err != nil {
 		h.writeEvent(c, h.errorEvent(req, "failed to persist user message: "+err.Error(), AIErrorCodeSkillTurn))
 		return

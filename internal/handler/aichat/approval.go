@@ -224,12 +224,13 @@ func (h *AIChatHandler) handleApprovalMessage(
 
 	// 持久化用户消息，保证会话历史完整（签核意图不携带附件，见 handleMessage）。
 	if _, err := h.messageService.CreateMessage(ctx, &types.Message{
-		SessionID:   session.ID,
-		Role:        "user",
-		Content:     req.Message,
-		RequestID:   req.RequestID,
-		IsCompleted: true,
-		CreatedAt:   time.Now(),
+		SessionID:           session.ID,
+		Role:                "user",
+		Content:             req.Message,
+		RequestID:           req.RequestID,
+		IsCompleted:         true,
+		CreatedAt:           time.Now(),
+		AIStructuredPayload: marshalAIChatRequestPayload(req),
 	}); err != nil {
 		h.writeEvent(c, h.errorEvent(req, "failed to persist user message: "+err.Error(), AIErrorCodeApprovalDraft))
 		return

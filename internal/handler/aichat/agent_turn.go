@@ -88,8 +88,9 @@ func (h *AIChatHandler) handleAgentTurn(
 		IsCompleted: true,
 		CreatedAt:   time.Now(),
 		// 附件随用户消息持久化：多轮历史构建器会把它重新拼进上下文。
-		Images:      req.processedImages,
-		Attachments: req.processedAttachments,
+		Images:              req.processedImages,
+		Attachments:         req.processedAttachments,
+		AIStructuredPayload: marshalAIChatRequestPayload(req),
 	}); err != nil {
 		h.writeEvent(c, h.errorEvent(req, "failed to persist user message: "+err.Error()))
 		return

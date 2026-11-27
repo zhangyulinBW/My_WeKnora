@@ -5174,6 +5174,8 @@ export default {
     thinking: '思考中...',
     thinkingAlt: '正在思考',
     aiStructuredData: 'AI 結構化資料',
+    aiRequestPayload: 'AI 請求載荷',
+    aiResponsePayload: 'AI 回傳載荷',
     conversationTime: {
       today: '今天 {time}',
       yesterday: '昨天 {time}',
