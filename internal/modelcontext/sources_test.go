@@ -190,6 +190,33 @@ func TestDecodeToolCallsGivesFreeTextDurableFormsAndIDFieldsBareIDs(t *testing.T
 	)
 }
 
+func TestDecodeToolCallsDecodesWikiWritePageKnowledgeBaseID(t *testing.T) {
+	registry := NewRegistry(true)
+	registry.RegisterKnowledgeBase("kb-uuid-1")
+
+	// wiki_write_page's target is an ID field: both the temporary handle the
+	// model sees and the durable URI it may write must arrive as the bare ID,
+	// otherwise the tool cannot match it against its writable scope.
+	for _, test := range []struct {
+		name string
+		args string
+	}{
+		{name: "temporary handle", args: `{"slug":"bdm/x","knowledge_base_id":"kb://1"}`},
+		{name: "durable URI", args: `{"slug":"bdm/x","knowledge_base_id":"weknora://kb/kb-uuid-1"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := []types.LLMToolCall{{
+				Function: types.FunctionCall{Name: "wiki_write_page", Arguments: test.args},
+			}}
+			registry.DecodeToolCalls(calls)
+			require.JSONEq(t,
+				`{"slug":"bdm/x","knowledge_base_id":"kb-uuid-1"}`,
+				calls[0].Function.Arguments,
+			)
+		})
+	}
+}
+
 func TestStreamExpanderHoldsSplitReferenceAndDropsUnknown(t *testing.T) {
 	registry := newSourceRegistry()
 	registry.RegisterChunk(ChunkReference{ChunkID: "chunk-1", DocumentTitle: "Doc"})

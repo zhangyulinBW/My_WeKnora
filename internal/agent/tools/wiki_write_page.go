@@ -33,13 +33,19 @@ func NewWikiWritePageTool(
 			ToolWikiWritePage,
 			"Revise or consolidate a Wiki page after reading it. Creation is for missing derived pages "+
 				"from already ingested sources; search first. Maintains Wiki links, "+
-				"but does not ingest documents or create document chunks/indexes.",
+				"but does not ingest documents or create document chunks/indexes. "+
+				"When several Wiki knowledge bases are in scope, pass knowledge_base_id "+
+				"to choose the one the page belongs to.",
 			json.RawMessage(`{
 				"type": "object",
 				"properties": {
 					"slug": {
 						"type": "string",
 						"description": "The slug of the Wiki page (e.g. 'entity/hunyuan-damoxing')"
+					},
+					"knowledge_base_id": {
+						"type": "string",
+						"description": "Optional kb://N knowledge-base handle (weknora://kb/<id> is also accepted) for the page's knowledge base. Required to create a new page when more than one Wiki knowledge base is in scope; must be one of the writable Wiki knowledge bases. When omitted, an existing page is updated in place and a new page needs a unique target."
 					},
 					"title": {
 						"type": "string",
@@ -94,13 +100,14 @@ func (t *wikiWritePageTool) Execute(ctx context.Context, args json.RawMessage) (
 	// revision history distinguishes agent edits from pipeline/user ones.
 	ctx = types.WithWikiEditSource(ctx, types.WikiEditSourceAgent)
 	var params struct {
-		Slug       string    `json:"slug"`
-		Title      string    `json:"title"`
-		Summary    string    `json:"summary"`
-		Content    string    `json:"content"`
-		PageType   string    `json:"page_type"`
-		Aliases    *[]string `json:"aliases"`
-		SourceRefs *[]string `json:"source_refs"`
+		Slug            string    `json:"slug"`
+		KnowledgeBaseID string    `json:"knowledge_base_id"`
+		Title           string    `json:"title"`
+		Summary         string    `json:"summary"`
+		Content         string    `json:"content"`
+		PageType        string    `json:"page_type"`
+		Aliases         *[]string `json:"aliases"`
+		SourceRefs      *[]string `json:"source_refs"`
 	}
 
 	if err := json.Unmarshal(args, &params); err != nil {
@@ -138,17 +145,67 @@ func (t *wikiWritePageTool) Execute(ctx context.Context, args json.RawMessage) (
 		}
 		resolvedRefs = wikiSourceRefs(sourceDocs)
 	}
+	// Optional explicit target. The model uses this when several Wiki KBs are in
+	// scope: without it a brand-new slug has no unambiguous owner and creation
+	// is refused. An existing page is only updated in the requested KB; a page
+	// that lives in another KB is reported instead of duplicated.
+	targetKBID := strings.TrimSpace(params.KnowledgeBaseID)
+	// Defense in depth: the model-context codec normally rewrites the durable
+	// weknora://kb/<id> form to the bare ID before execution, but a direct
+	// caller (or a stale replay) may still deliver the durable form.
+	targetKBID = strings.TrimPrefix(targetKBID, "weknora://kb/")
+	if targetKBID != "" {
+		found := false
+		for _, id := range t.kbIDs {
+			if id == targetKBID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return &types.ToolResult{
+				Success: false,
+				Error:   fmt.Sprintf("knowledge_base_id %s is not within the current writable wiki scope", targetKBID),
+			}, nil
+		}
+	}
+
 	// Resolve existing pages across every legal Wiki KB. Cached provenance only
 	// influences lookup order; ambiguous slugs are never silently written to
 	// the first KB. New pages require one unambiguous creation target.
-	existingPage, kbID, err := resolveUniqueWikiPage(ctx, t.wikiPageService, params.Slug, t.kbIDs, t.routes)
-	if errors.Is(err, errWikiPageNotFoundInScope) {
-		existingPage = nil
-		sourceKBHints, sourceErr := wikiKnowledgeBasesForSourceDocuments(sourceDocs, t.kbIDs)
-		if sourceErr != nil {
-			return &types.ToolResult{Success: false, Error: "Failed to resolve source_refs routing: " + sourceErr.Error()}, nil
+	var existingPage *types.WikiPage
+	var kbID string
+	if targetKBID != "" {
+		existingPage, kbID, err = resolveUniqueWikiPage(ctx, t.wikiPageService, params.Slug, []string{targetKBID}, t.routes)
+		if errors.Is(err, errWikiPageNotFoundInScope) {
+			existingPage = nil
+			// The slug may already live in another Wiki KB. Creating a copy here
+			// would split one topic across two bases, so report the owner instead.
+			if other, otherKB, otherErr := resolveUniqueWikiPage(ctx, t.wikiPageService, params.Slug, t.kbIDs, t.routes); otherErr == nil && other != nil {
+				return &types.ToolResult{
+					Success: false,
+					Error: fmt.Sprintf(
+						"wiki page %s already exists in knowledge base %s; pass that knowledge_base_id to update it, or choose a different slug",
+						params.Slug, otherKB),
+				}, nil
+			} else if otherErr != nil && !errors.Is(otherErr, errWikiPageNotFoundInScope) {
+				return &types.ToolResult{Success: false, Error: "Failed to resolve wiki target: " + otherErr.Error()}, nil
+			}
+			kbID = targetKBID
+			// The not-found sentinel above is the expected path for a new page;
+			// clear it so the common error check below does not reject creation.
+			err = nil
 		}
-		kbID, err = resolveWikiCreateKB(params.Slug, t.kbIDs, t.routes, sourceKBHints...)
+	} else {
+		existingPage, kbID, err = resolveUniqueWikiPage(ctx, t.wikiPageService, params.Slug, t.kbIDs, t.routes)
+		if errors.Is(err, errWikiPageNotFoundInScope) {
+			existingPage = nil
+			sourceKBHints, sourceErr := wikiKnowledgeBasesForSourceDocuments(sourceDocs, t.kbIDs)
+			if sourceErr != nil {
+				return &types.ToolResult{Success: false, Error: "Failed to resolve source_refs routing: " + sourceErr.Error()}, nil
+			}
+			kbID, err = resolveWikiCreateKB(params.Slug, t.kbIDs, t.routes, sourceKBHints...)
+		}
 	}
 	if err != nil {
 		return &types.ToolResult{Success: false, Error: "Failed to resolve wiki target: " + err.Error()}, nil

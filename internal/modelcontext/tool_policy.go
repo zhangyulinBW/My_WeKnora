@@ -139,7 +139,7 @@ var toolHandlePolicies = map[string]toolHandlePolicy{
 		sourceOutput: true,
 	},
 	"wiki_write_page": {
-		sourceIDKeys: map[string]struct{}{"source_refs": {}},
+		sourceIDKeys: map[string]struct{}{"source_refs": {}, "knowledge_base_id": {}},
 	},
 	"wiki_replace_text": {
 		sourceIDKeys: map[string]struct{}{"source_refs": {}},

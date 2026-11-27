@@ -189,3 +189,104 @@ func TestWikiWritePageRoutesNewPageFromAuthorizedSourceRefs(t *testing.T) {
 		t.Fatalf("new page routed to %q, want source-owned kb-2", service.createdKB)
 	}
 }
+
+// perKBWikiService returns pages keyed by knowledge base so the tests can model
+// several Wiki KBs sharing one slug space, which is the case the explicit
+// knowledge_base_id argument exists for.
+type perKBWikiService struct {
+	interfaces.WikiPageService
+	pages     map[string]*types.WikiPage
+	createdKB string
+	updatedKB string
+}
+
+func (s *perKBWikiService) GetPageBySlug(_ context.Context, kbID, _ string) (*types.WikiPage, error) {
+	return s.pages[kbID], nil
+}
+
+func (s *perKBWikiService) RepairContentLinks(_ context.Context, _, _, content string) (string, bool, error) {
+	return content, false, nil
+}
+
+func (s *perKBWikiService) UpdatePage(_ context.Context, page *types.WikiPage) (*types.WikiPage, error) {
+	s.updatedKB = page.KnowledgeBaseID
+	return page, nil
+}
+
+func (s *perKBWikiService) CreatePage(_ context.Context, page *types.WikiPage) (*types.WikiPage, error) {
+	s.createdKB = page.KnowledgeBaseID
+	return page, nil
+}
+
+func (s *perKBWikiService) InjectCrossLinks(context.Context, string, []string) {}
+func (s *perKBWikiService) RebuildIndexPage(context.Context, string) error     { return nil }
+
+func TestWikiWritePageCreatesInExplicitKnowledgeBase(t *testing.T) {
+	service := &perKBWikiService{pages: map[string]*types.WikiPage{}}
+	tool := NewWikiWritePageTool(service, []string{"kb-1", "kb-2"}, nil, NewWikiRouteResolver())
+
+	result, err := tool.Execute(context.Background(), json.RawMessage(
+		`{"slug":"bdm/part/torque","title":"Torque","summary":"S","content":"C","page_type":"synthesis","knowledge_base_id":"kb-2"}`,
+	))
+	if err != nil || result == nil || !result.Success {
+		t.Fatalf("write failed: result=%+v err=%v", result, err)
+	}
+	if service.createdKB != "kb-2" {
+		t.Fatalf("new page created in %q, want explicit kb-2", service.createdKB)
+	}
+}
+
+func TestWikiWritePageUpdatesInExplicitKnowledgeBase(t *testing.T) {
+	service := &perKBWikiService{pages: map[string]*types.WikiPage{
+		"kb-2": {KnowledgeBaseID: "kb-2", Slug: "bdm/part/torque"},
+	}}
+	tool := NewWikiWritePageTool(service, []string{"kb-1", "kb-2"}, nil, NewWikiRouteResolver())
+
+	result, err := tool.Execute(context.Background(), json.RawMessage(
+		`{"slug":"bdm/part/torque","title":"Torque","summary":"S","content":"C","page_type":"synthesis","knowledge_base_id":"kb-2"}`,
+	))
+	if err != nil || result == nil || !result.Success {
+		t.Fatalf("write failed: result=%+v err=%v", result, err)
+	}
+	if service.updatedKB != "kb-2" || service.createdKB != "" {
+		t.Fatalf("update target = %q, create target = %q; want update in kb-2", service.updatedKB, service.createdKB)
+	}
+}
+
+func TestWikiWritePageRefusesToDuplicateAPageOwnedByAnotherKB(t *testing.T) {
+	service := &perKBWikiService{pages: map[string]*types.WikiPage{
+		"kb-1": {KnowledgeBaseID: "kb-1", Slug: "bdm/part/torque"},
+	}}
+	tool := NewWikiWritePageTool(service, []string{"kb-1", "kb-2"}, nil, NewWikiRouteResolver())
+
+	result, err := tool.Execute(context.Background(), json.RawMessage(
+		`{"slug":"bdm/part/torque","title":"Torque","summary":"S","content":"C","page_type":"synthesis","knowledge_base_id":"kb-2"}`,
+	))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result == nil || result.Success {
+		t.Fatalf("expected refusal, got %+v", result)
+	}
+	if service.createdKB != "" || service.updatedKB != "" {
+		t.Fatalf("must not write: created=%q updated=%q", service.createdKB, service.updatedKB)
+	}
+}
+
+func TestWikiWritePageRejectsTargetOutsideWritableScope(t *testing.T) {
+	service := &perKBWikiService{pages: map[string]*types.WikiPage{}}
+	tool := NewWikiWritePageTool(service, []string{"kb-1"}, nil, NewWikiRouteResolver())
+
+	result, err := tool.Execute(context.Background(), json.RawMessage(
+		`{"slug":"bdm/part/torque","title":"Torque","summary":"S","content":"C","page_type":"synthesis","knowledge_base_id":"kb-2"}`,
+	))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result == nil || result.Success {
+		t.Fatalf("expected refusal, got %+v", result)
+	}
+	if service.createdKB != "" {
+		t.Fatalf("must not create in out-of-scope KB, got %q", service.createdKB)
+	}
+}
