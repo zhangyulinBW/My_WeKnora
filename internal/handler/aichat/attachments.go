@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -58,6 +59,88 @@ func (h *AIChatHandler) processUploads(
 	}
 	req.hasUploads = len(req.imageURLs) > 0 || len(req.processedAttachments) > 0
 	return nil
+}
+
+// hoistDataFrameUploads 把数据框（projectTask_itemData / itemData）内平铺
+// 携带内联 base64 的图片与文件附件提升到顶层上传通道：这样它们会与顶层
+// 公共上传走同一条 processUploads 链路——解码、落存储、随用户消息持久化，
+// WeKnora 前端的历史里因此能看到这些回报任务自己的文件/图片。只保留元数据
+// （无 data）的元素不提升，仍留在数据框内作为交付物元数据。同一份 base64
+// 同时出现在顶层与数据框时（前端把绿框字段复制进红框后原样回发）按内容
+// 去重，只处理一份。
+func hoistDataFrameUploads(req *AIChatRequest) {
+	if req == nil {
+		return
+	}
+	for _, raw := range []json.RawMessage{req.ProjectTaskItemData, req.ItemData} {
+		if !rawPayloadPresent(raw) {
+			continue
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			continue
+		}
+		if v, ok := obj["images"]; ok && rawPayloadPresent(v) {
+			var elems []struct {
+				Data string `json:"data"`
+			}
+			if err := json.Unmarshal(v, &elems); err == nil {
+				for _, img := range elems {
+					if img.Data != "" {
+						req.Images = append(req.Images, AIImageAttachment{Data: img.Data})
+					}
+				}
+			}
+		}
+		if v, ok := obj["attachments"]; ok && rawPayloadPresent(v) {
+			var elems []struct {
+				Data     string `json:"data"`
+				FileName string `json:"file_name"`
+				FileSize int64  `json:"file_size"`
+			}
+			if err := json.Unmarshal(v, &elems); err == nil {
+				for _, att := range elems {
+					if att.Data != "" {
+						req.Attachments = append(req.Attachments, AIAttachmentUpload{
+							Data:     att.Data,
+							FileName: att.FileName,
+							FileSize: att.FileSize,
+						})
+					}
+				}
+			}
+		}
+	}
+	req.Images = dedupeUploadImages(req.Images)
+	req.Attachments = dedupeUploadAttachments(req.Attachments)
+}
+
+// dedupeUploadImages 按内联 data 去重图片，保持首次出现顺序。
+func dedupeUploadImages(images []AIImageAttachment) []AIImageAttachment {
+	seen := make(map[string]struct{}, len(images))
+	out := images[:0:0]
+	for _, img := range images {
+		if _, dup := seen[img.Data]; dup {
+			continue
+		}
+		seen[img.Data] = struct{}{}
+		out = append(out, img)
+	}
+	return out
+}
+
+// dedupeUploadAttachments 按内联 data 去重文件附件，保持首次出现顺序。
+func dedupeUploadAttachments(atts []AIAttachmentUpload) []AIAttachmentUpload {
+	seen := make(map[string]struct{}, len(atts))
+	out := atts[:0:0]
+	for _, att := range atts {
+		if _, dup := seen[att.Data]; dup {
+			continue
+		}
+		seen[att.Data] = struct{}{}
+		out = append(out, att)
+	}
+	return out
 }
 
 // processImages 解码并保存内联图片：数据 URI 保留用于视觉模型直传

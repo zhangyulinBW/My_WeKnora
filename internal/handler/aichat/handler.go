@@ -181,6 +181,11 @@ func (h *AIChatHandler) Chat(c *gin.Context) {
 	// 内联附件只在 SSE 建立前处理：解码/配额/类型校验失败时还能返回干净的
 	// 400（建立后只能以流内 error 帧报告），与官方会话接口的 pre-stream
 	// 校验时机一致。处理结果挂在 req 的服务端字段上，由后续流程消费。
+	// 数据框内平铺携带的内联文件/图片先提升到顶层通道，与公共上传同链路
+	// 处理并持久化（前端历史可见）。
+	if req.Type == AIRequestTypeMessage {
+		hoistDataFrameUploads(&req)
+	}
 	if req.Type == AIRequestTypeMessage && req.hasInlineUploads() {
 		if err := h.processUploads(ctx, &req, agent, tenantID); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})

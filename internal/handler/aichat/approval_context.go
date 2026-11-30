@@ -67,13 +67,15 @@ func (h *AIChatHandler) syncApprovalContext(ctx context.Context, session *types.
 
 // mergeApprovalContext 把本次请求携带的动态字段合并进旧同步值：携带的
 // 字段整体替换旧值（含 [] 清空），省略（或显式 null）的字段沿用旧值。
+// 数据框（itemData / projectTask_itemData）落库前剥离内联 base64——附件
+// 正文已随用户消息正规落库，快照行只保留结构与元数据，避免被 base64 撑爆。
 // 两边都无载荷时返回零值。
 func mergeApprovalContext(old *approvalContext, req *AIChatRequest) approvalContext {
 	merged := approvalContext{
 		ApprovalTaskIndex:   req.ApprovalTaskIndex,
-		ItemData:            req.ItemData,
+		ItemData:            sanitizeDataFrameForPayload(req.ItemData),
 		AdditionalItems:     req.AdditionalItems,
-		ProjectTaskItemData: req.ProjectTaskItemData,
+		ProjectTaskItemData: sanitizeDataFrameForPayload(req.ProjectTaskItemData),
 	}
 	if old != nil {
 		if !rawPayloadPresent(merged.ApprovalTaskIndex) {

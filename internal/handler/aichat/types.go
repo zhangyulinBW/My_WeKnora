@@ -334,6 +334,11 @@ type AIChatRequestPayload struct {
 	// 并置 ItemDataOmitted=true（最新快照在 start / approval_context 行）。
 	ItemData        json.RawMessage `json:"itemData,omitempty"`
 	ItemDataOmitted bool            `json:"itemDataOmitted,omitempty"`
+	// ProjectTaskItemData 是其他页面类型下项目任务汇报的数据框原文；与
+	// ItemData 同规则：落库前剥离内联 base64（附件正文已随消息附件正规落库），
+	// 超限时省略并置 ProjectTaskItemDataOmitted=true。
+	ProjectTaskItemData        json.RawMessage `json:"projectTask_itemData,omitempty"`
+	ProjectTaskItemDataOmitted bool            `json:"projectTask_itemDataOmitted,omitempty"`
 }
 
 // marshalAIChatRequestPayload 把本轮请求序列化为可落库的 types.JSON。
@@ -353,19 +358,96 @@ func marshalAIChatRequestPayload(req *AIChatRequest) types.JSON {
 		ApprovalTaskIndex: req.ApprovalTaskIndex,
 		AdditionalItems:   req.AdditionalItems,
 	}
-	switch {
-	case len(req.ItemData) == 0:
-		// 未携带 itemData：字段省略（回填自快照的值不算请求载荷，快照行可查）。
-	case len(req.ItemData) > aiChatRequestItemDataLimit:
-		p.ItemDataOmitted = true
-	default:
-		p.ItemData = req.ItemData
-	}
+	p.ItemData, p.ItemDataOmitted = payloadDataFrameField(req.ItemData)
+	p.ProjectTaskItemData, p.ProjectTaskItemDataOmitted = payloadDataFrameField(req.ProjectTaskItemData)
 	b, err := json.Marshal(p)
 	if err != nil {
 		return nil
 	}
 	return types.JSON(b)
+}
+
+// payloadDataFrameField 把一个数据框字段（itemData / projectTask_itemData）
+// 转为落库形态：先剥离数据框内平铺附件/图片的内联 base64（正文已随消息附件
+// 正规落库，历史面板只需要结构与元数据），再套体积上限；超限返回 nil + true
+// （省略并置标记），未携带返回 nil + false。
+func payloadDataFrameField(raw json.RawMessage) (json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	sanitized := sanitizeDataFrameForPayload(raw)
+	if len(sanitized) > aiChatRequestItemDataLimit {
+		return nil, true
+	}
+	return sanitized, false
+}
+
+// sanitizeDataFrameForPayload 返回数据框 JSON 的脱敏副本：把平铺
+// attachments / images 元素里的 "data"（内联 base64 正文）剥掉，其余字段
+// 原样保留。解析失败或没有内联正文时原文返回。
+func sanitizeDataFrameForPayload(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 || string(raw) == "null" {
+		return raw
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return raw
+	}
+	changed := false
+	for _, key := range []string{"attachments", "images"} {
+		v, ok := obj[key]
+		if !ok || !rawPayloadPresent(v) {
+			continue
+		}
+		stripped := stripInlineDataField(v)
+		if len(stripped) != len(v) || string(stripped) != string(v) {
+			obj[key] = stripped
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+// stripInlineDataField 对数组（或单对象）里的每个元素删除 "data" 键，
+// 输出保持输入的数组/单对象形态。元素不是对象或本就没有 data 时保持不变。
+func stripInlineDataField(raw json.RawMessage) json.RawMessage {
+	var elems []map[string]json.RawMessage
+	arrayForm := json.Unmarshal(raw, &elems) == nil
+	if !arrayForm {
+		var one map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &one); err != nil {
+			return raw
+		}
+		elems = []map[string]json.RawMessage{one}
+	}
+	changed := false
+	for _, elem := range elems {
+		if _, has := elem["data"]; has {
+			delete(elem, "data")
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	var b []byte
+	var err error
+	if arrayForm {
+		b, err = json.Marshal(elems)
+	} else {
+		b, err = json.Marshal(elems[0])
+	}
+	if err != nil {
+		return raw
+	}
+	return b
 }
 
 // AI event `type` values.
