@@ -1,9 +1,15 @@
 package aichat
 
-// 本文件实现其他页面类型下项目任务汇报的产出行生成：当本轮数据源为顶层
-// projectTask_itemData 时，AdditionalItems（额外资讯）与 singleData 页面的
-// 当前单不再只是分析背景，而是作为工作产出候选，由后端自动转成产出行追加
-// 进草案 form.deliverables。模型依旧不输出 deliverables。
+// 本文件实现项目任务汇报的交付物解析与产出行生成：
+//   - 数据框内平铺的 additionalItems（itemData / projectTask_itemData 顶层）
+//     优先作为本任务产出资料；数据框内没有这些平铺字段时，才把请求顶层
+//     AdditionalItems（额外资讯）作为产出资料（旧行为）。singleData 页面的
+//     当前单是页面候选，平铺字段存在时仍按旧逻辑保留。
+//   - 顶层 additionalItems/attachments/images 是外部公共功能字段，仍按原逻辑
+//     作为通用背景/消息附件处理；只有数据框内平铺的同名字段才代表本笔回报
+//     任务自己的交付物。
+//   - 产出由后端自动转成产出行追加进草案 form.deliverables，模型不输出
+//     deliverables。
 //
 // 生成行规则（与前端产出行同构的新增行）：
 //   - id 为空、clientId 由后端生成（uuid）、ownerIdentityId 为当前回报人、
@@ -19,6 +25,8 @@ import (
 	"encoding/json"
 
 	"github.com/google/uuid"
+
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // generatedDeliverableFields 是产出资料来源对象中可映射字段的容错提取
@@ -144,9 +152,228 @@ func (g generatedDeliverableFields) relatedTypeID() flexibleString {
 	return g.ArasTypeID
 }
 
-// buildGeneratedDeliverables 把本轮产出资料（AdditionalItems 数组或单对象，
-// 以及 singleData 页面当前单）转换为产出行候选数组。只生成有物件 ID 的行，
-// 行内 raw 保留原始对象原样；ownerIdentityID 为当前回报人。
+// reportDeliverableAttachment 是数据框平铺交付物里文件附件的模型侧元数据。
+// 只保留可读元数据，不承载 base64 正文（正文由消息附件通道注入）。
+type reportDeliverableAttachment struct {
+	ID       flexibleString `json:"id,omitempty"`
+	FileName string         `json:"file_name,omitempty"`
+	FileType string         `json:"file_type,omitempty"`
+	FileSize flexibleInt    `json:"file_size,omitempty"`
+}
+
+// reportDeliverableImage 是数据框平铺交付物里图片的模型侧元数据。
+type reportDeliverableImage struct {
+	URL     string `json:"url,omitempty"`
+	Caption string `json:"caption,omitempty"`
+}
+
+// resolveReportDeliverables 返回本轮回报任务自己的交付物（平铺字段）。
+//   - 数据框内出现 additionalItems / attachments / images 任一平铺字段时，
+//     以数据框内字段为权威：additionalItems 原样保留，附件/图片归一化为
+//     元数据（剥离 base64 正文）；缺失的字段不回填顶层公共字段；
+//   - 三个平铺字段都未出现时，由请求顶层公共字段（额外资讯/文件/图片）
+//     合成一份并平铺进数据框，即“把绿框字段复制进红框”；顶层字段的原有
+//     处理保持不变。
+func resolveReportDeliverables(dataRaw json.RawMessage, req *AIChatRequest) *projectReportDeliverables {
+	if flat := flatReportDeliverables(dataRaw); flat != nil {
+		return flat
+	}
+	return synthesizeReportDeliverables(req)
+}
+
+// flatReportDeliverables 读取数据框内平铺的交付物字段。只要三个键中出现
+// 任意一个（包括空数组/null）就视为本任务有独立交付物定义；全部缺失时返回
+// nil，交回顶层合成逻辑。
+func flatReportDeliverables(raw json.RawMessage) *projectReportDeliverables {
+	if !rawPayloadPresent(raw) {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil
+	}
+	additionalItems, hasAdditional := obj["additionalItems"]
+	attachments, hasAttachments := obj["attachments"]
+	images, hasImages := obj["images"]
+	if !hasAdditional && !hasAttachments && !hasImages {
+		return nil
+	}
+	return normalizeReportDeliverables(&projectReportDeliverables{
+		AdditionalItems: additionalItems,
+		Attachments:     attachments,
+		Images:          images,
+	})
+}
+
+// synthesizeReportDeliverables 把请求顶层公共字段合成到数据框平铺字段。
+// 文件/图片只复制元数据，不复制 base64（顶层原文仍按原逻辑处理）。
+func synthesizeReportDeliverables(req *AIChatRequest) *projectReportDeliverables {
+	if req == nil {
+		return nil
+	}
+	rd := &projectReportDeliverables{}
+	if rawPayloadPresent(req.AdditionalItems) {
+		rd.AdditionalItems = req.AdditionalItems
+	}
+	rd.Attachments = reportDeliverableAttachmentMetadata(req.processedAttachments, req.Attachments)
+	rd.Images = reportDeliverableImageMetadata(req.processedImages)
+	if !rd.present() {
+		return nil
+	}
+	return rd
+}
+
+// reportDeliverableAttachmentMetadata 从已处理附件（优先）或原始上传声明里提取
+// 文件元数据；URL/Content 等字段不进入数据框交付物字段。
+func reportDeliverableAttachmentMetadata(processed types.MessageAttachments, uploads []AIAttachmentUpload) json.RawMessage {
+	items := make([]reportDeliverableAttachment, 0, len(processed)+len(uploads))
+	if len(processed) > 0 {
+		for _, att := range processed {
+			item := reportDeliverableAttachment{
+				ID:       flexibleString(att.ID),
+				FileName: att.FileName,
+				FileType: att.FileType,
+				FileSize: flexibleInt(att.FileSize),
+			}
+			if !item.empty() {
+				items = append(items, item)
+			}
+		}
+	} else {
+		for _, att := range uploads {
+			item := reportDeliverableAttachment{
+				FileName: att.FileName,
+				FileSize: flexibleInt(att.FileSize),
+			}
+			if !item.empty() {
+				items = append(items, item)
+			}
+		}
+	}
+	return marshalReportDeliverableSlice(items)
+}
+
+// reportDeliverableImageMetadata 从已处理图片里提取 URL/描述元数据。
+// 原始内联图片只有 data URI，不复制进数据框交付物字段。
+func reportDeliverableImageMetadata(processed types.MessageImages) json.RawMessage {
+	items := make([]reportDeliverableImage, 0, len(processed))
+	for _, img := range processed {
+		item := reportDeliverableImage{URL: img.URL, Caption: img.Caption}
+		if item.URL == "" && item.Caption == "" {
+			continue
+		}
+		items = append(items, item)
+	}
+	return marshalReportDeliverableSlice(items)
+}
+
+// normalizeReportDeliverables 归一化数据框内平铺的交付物字段：
+// additionalItems 原样保留，attachments/images 从可能的 base64 上传结构
+// 降为元数据。
+func normalizeReportDeliverables(rd *projectReportDeliverables) *projectReportDeliverables {
+	if rd == nil {
+		return nil
+	}
+	return &projectReportDeliverables{
+		AdditionalItems: rd.AdditionalItems,
+		Attachments:     normalizeReportDeliverableAttachments(rd.Attachments),
+		Images:          normalizeReportDeliverableImages(rd.Images),
+	}
+}
+
+// normalizeReportDeliverableAttachments 读取数据框平铺交付物里的附件（数组或单对象），
+// 只保留 id/file_name/file_type/file_size，丢弃 data 等正文载荷。
+func normalizeReportDeliverableAttachments(raw json.RawMessage) json.RawMessage {
+	if !rawPayloadPresent(raw) {
+		return nil
+	}
+	var elems []reportDeliverableAttachment
+	if err := json.Unmarshal(raw, &elems); err != nil {
+		var one reportDeliverableAttachment
+		if err := json.Unmarshal(raw, &one); err != nil {
+			return nil
+		}
+		elems = []reportDeliverableAttachment{one}
+	}
+	items := make([]reportDeliverableAttachment, 0, len(elems))
+	for _, item := range elems {
+		if item.empty() {
+			continue
+		}
+		items = append(items, item)
+	}
+	return marshalReportDeliverableSlice(items)
+}
+
+// normalizeReportDeliverableImages 读取数据框平铺交付物里的图片（数组或单对象），
+// 只保留 url/caption，丢弃 data URI。
+func normalizeReportDeliverableImages(raw json.RawMessage) json.RawMessage {
+	if !rawPayloadPresent(raw) {
+		return nil
+	}
+	var elems []reportDeliverableImage
+	if err := json.Unmarshal(raw, &elems); err != nil {
+		var one reportDeliverableImage
+		if err := json.Unmarshal(raw, &one); err != nil {
+			return nil
+		}
+		elems = []reportDeliverableImage{one}
+	}
+	items := make([]reportDeliverableImage, 0, len(elems))
+	for _, item := range elems {
+		if item.URL == "" && item.Caption == "" {
+			continue
+		}
+		items = append(items, item)
+	}
+	return marshalReportDeliverableSlice(items)
+}
+
+// empty 报告附件元数据是否没有任何可读字段。
+func (a reportDeliverableAttachment) empty() bool {
+	return a.ID == "" && a.FileName == "" && a.FileType == "" && a.FileSize == 0
+}
+
+// marshalReportDeliverableSlice 序列化元数据切片；空切片返回 nil（字段省略）。
+func marshalReportDeliverableSlice(items interface{}) json.RawMessage {
+	b, err := json.Marshal(items)
+	if err != nil || len(b) == 0 || string(b) == "null" || string(b) == "[]" {
+		return nil
+	}
+	return json.RawMessage(b)
+}
+
+// withFlatReportDeliverables 把平铺交付物字段写进数据框原文（itemData 或
+// projectTask_itemData），其余字段原样保留。写入前先清掉同名字段，保证进入
+// 模型上下文的数据框不会携带附件/图片的 base64 正文。
+func withFlatReportDeliverables(raw json.RawMessage, rd *projectReportDeliverables) (json.RawMessage, error) {
+	if rd == nil {
+		return raw, nil
+	}
+	obj := map[string]json.RawMessage{}
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, err
+		}
+	}
+	delete(obj, "additionalItems")
+	delete(obj, "attachments")
+	delete(obj, "images")
+	if len(rd.AdditionalItems) > 0 {
+		obj["additionalItems"] = rd.AdditionalItems
+	}
+	if len(rd.Attachments) > 0 {
+		obj["attachments"] = rd.Attachments
+	}
+	if len(rd.Images) > 0 {
+		obj["images"] = rd.Images
+	}
+	return json.Marshal(obj)
+}
+
+// buildGeneratedDeliverables 把本轮产出资料（数据框平铺交付物的 AdditionalItems
+// 数组或单对象，以及 singleData 页面当前单）转换为产出行候选数组。只生成有
+// 物件 ID 的行，行内 raw 保留原始对象原样；ownerIdentityID 为当前回报人。
 func buildGeneratedDeliverables(additionalItems, singleDataItem json.RawMessage, ownerIdentityID string) []json.RawMessage {
 	var elems []json.RawMessage
 	if rawPayloadPresent(additionalItems) {

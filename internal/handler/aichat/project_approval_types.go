@@ -138,11 +138,35 @@ func (f *flexibleFloat) UnmarshalJSON(data []byte) error {
 // masterItem 是用户明确添加的项目任务卡片；approvalConfig 每笔回报身份一份
 // （activityId + reporterIdentityId 唯一）；approvalItem 是各活动完整原始详情
 // 响应；approvalDrafts 是每笔最新人工编辑或结束标记。
+//
+// AdditionalItems / Attachments / Images 是回报任务自己的交付物，平铺在数据
+// 框内（与请求顶层同名字段相互独立）：数据框内的 additionalItems 是本任务
+// 自己的额外资讯/产出物件，attachments/images 是本任务自己的文件与图片元数据。
+// 回报流程优先读取数据框内的字段；顶层同名字段只作通用背景（顶层原文仍按原
+// 逻辑注入）。三个平铺字段都未出现时，后端会把顶层公共字段复制一份平铺进来。
 type ProjectApprovalData struct {
 	MasterItem     []json.RawMessage            `json:"masterItem"`
 	ApprovalConfig []ProjectApprovalConfigEntry `json:"approvalConfig"`
 	ApprovalItem   []json.RawMessage            `json:"approvalItem"`
 	ApprovalDrafts []ProjectApprovalDraft       `json:"approvalDrafts"`
+	// 任务自己的交付物（平铺字段，不是包装对象）。
+	AdditionalItems json.RawMessage `json:"additionalItems,omitempty"`
+	Attachments     json.RawMessage `json:"attachments,omitempty"`
+	Images          json.RawMessage `json:"images,omitempty"`
+}
+
+// projectReportDeliverables 是数据框内平铺交付物字段在代码内部的聚合形态，
+// 仅用于传递与归一化，不会序列化成任何包装键。
+type projectReportDeliverables struct {
+	AdditionalItems json.RawMessage
+	Attachments     json.RawMessage
+	Images          json.RawMessage
+}
+
+// present 报告平铺字段内是否至少有一类交付物载荷。
+func (d *projectReportDeliverables) present() bool {
+	return d != nil && (rawPayloadPresent(d.AdditionalItems) ||
+		rawPayloadPresent(d.Attachments) || rawPayloadPresent(d.Images))
 }
 
 // parseProjectApprovalData 把 itemData 原文解析为四数组结构；空载荷返回空结构

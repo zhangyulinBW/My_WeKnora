@@ -28,7 +28,7 @@ func (h *AIChatHandler) syncProjectApprovalContext(ctx context.Context, session 
 	if session == nil {
 		return
 	}
-	if !rawPayloadPresent(req.ApprovalTaskIndex) && !rawPayloadPresent(req.ItemData) && !rawPayloadPresent(req.AdditionalItems) {
+	if !rawPayloadPresent(req.ApprovalTaskIndex) && !rawPayloadPresent(req.ItemData) && !rawPayloadPresent(req.AdditionalItems) && !rawPayloadPresent(req.ProjectTaskItemData) {
 		return
 	}
 	merged := mergeApprovalContext(h.loadProjectApprovalContext(ctx, session.ID), req)

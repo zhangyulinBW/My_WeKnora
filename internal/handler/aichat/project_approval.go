@@ -377,9 +377,7 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 	}
 
 	// 数据源：携带顶层 projectTask_itemData 时（其他页面类型）以它为准，
-	// 否则沿用 itemData（projectApproval 页面）。项目任务汇报的产出资料
-	// 生成（AdditionalItems / singleData 当前单 → 产出行）只在
-	// projectTask_itemData 场景启用，projectApproval 页面维持前端维护产出。
+	// 否则沿用 itemData（projectApproval / 项目任务页面）。
 	projectTaskData := rawPayloadPresent(req.ProjectTaskItemData)
 	dataRaw := req.ItemData
 	if projectTaskData {
@@ -397,6 +395,26 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 	if err != nil {
 		h.writeEvent(c, h.errorEvent(req, "invalid itemData payload: "+err.Error(), AIErrorCodeProjectApprovalDraft))
 		return
+	}
+
+	// 回报任务自己的交付物：数据框内平铺的 additionalItems/attachments/images
+	// 优先（本任务自己的）；三个字段都未出现时，把本轮顶层公共额外资讯/文件/
+	// 图片合成一份平铺写回数据框，即「绿框字段加到红框」。顶层字段仍按原逻辑
+	// 作为通用背景与消息附件处理，二者互不混用。产出行只从数据框内
+	// additionalItems 生成，避免把外部公共资料当成回报任务的交付物；
+	// projectApproval 页面因此也能在用户上传交付物时生成候选行。
+	reportDeliverables := resolveReportDeliverables(dataRaw, req)
+	effectiveDataRaw := dataRaw
+	if reportDeliverables != nil {
+		if injected, injectErr := withFlatReportDeliverables(dataRaw, reportDeliverables); injectErr == nil {
+			effectiveDataRaw = injected
+		} else {
+			logger.Warnf(ctx, "[ai-chat] inject flat report deliverables into itemData failed: %v", injectErr)
+		}
+	}
+	var generatedItems json.RawMessage
+	if reportDeliverables != nil {
+		generatedItems = reportDeliverables.AdditionalItems
 	}
 
 	// 持久化用户消息，保证会话历史完整。projectApproval 页面的汇报请求允许
@@ -420,7 +438,7 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 	// 绑定与输入事实：逐笔遍历已添加活动 -> 逐份回报身份成笔 -> 各自的
 	// editing 草案（本轮人工编辑的完整事实）。
 	tasks := buildProjectTaskSet(data)
-	metadata := buildProjectApprovalMetadata(page, req.ApprovalTaskIndex, dataRaw, req.AdditionalItems, singleDataItem, tasks)
+	metadata := buildProjectApprovalMetadata(page, req.ApprovalTaskIndex, effectiveDataRaw, req.AdditionalItems, singleDataItem, tasks)
 
 	// 与签核草稿流一致：优先使用项目签审 agent 自己配置的模型，
 	// ai_chat.model_id 只在其未声明模型时兜底（经 QARequest.SummaryModelID）。
@@ -478,8 +496,8 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 		page:            page,
 		itemData:        req.ItemData,
 		additionalItems: req.AdditionalItems,
-		projectTaskData: projectTaskData,
-		singleDataItem:  singleDataItem,
+		generatedItems:  generatedItems,
+		generatedSingle: singleDataItem,
 		tasks:           tasks,
 	})
 	translator.subscribe(bus)
@@ -555,9 +573,9 @@ type projectApprovalDraftDeps struct {
 	lang            string
 	page            *AIPageContext  // 页面（推荐问题生成上下文）
 	itemData        json.RawMessage // itemData 原文（推荐问题生成上下文）
-	additionalItems json.RawMessage // 额外资讯（推荐问题上下文；projectTaskData 时兼作产出资料）
-	projectTaskData bool            // 本轮数据源为顶层 projectTask_itemData（其他页面场景）
-	singleDataItem  json.RawMessage // singleData 页面当前单（产出候选）
+	additionalItems json.RawMessage // 顶层公共额外资讯（推荐问题上下文，不直接作为本笔交付物）
+	generatedItems  json.RawMessage // 数据框平铺交付物的 additionalItems（产出行来源）
+	generatedSingle json.RawMessage // singleData 页面当前单（产出候选）
 	tasks           *projectTaskSet // 全部已添加任务的输入事实；空集合表示未添加任务
 }
 
@@ -682,12 +700,7 @@ func (t *projectApprovalDraftTranslator) subscribe(bus *event.EventBus) {
 		// revision 或新建实例；drafts 为空表示纯正文回答。
 		var drafts []*ProjectApprovalDraft
 		if len(problems) == 0 {
-			var generatedItems, generatedSingle json.RawMessage
-			if t.deps.projectTaskData {
-				generatedItems = t.deps.additionalItems
-				generatedSingle = t.deps.singleDataItem
-			}
-			drafts = assembleProjectApprovalDrafts(result.Drafts, t.deps.tasks, generatedItems, generatedSingle)
+			drafts = assembleProjectApprovalDrafts(result.Drafts, t.deps.tasks, t.deps.generatedItems, t.deps.generatedSingle)
 		}
 
 		// 落库助手消息只存正文纯文本：envelope JSON 仅在事件里交付（同签核
