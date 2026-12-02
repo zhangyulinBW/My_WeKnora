@@ -229,10 +229,9 @@ func TestSearchDraftTranslatorPersistsPayload(t *testing.T) {
 }
 
 // TestProjectApprovalPayloadUsesApprovalDraftsKey 验证项目汇报终止事件的落库
-// 载荷与实时流使用同一个 approvalDrafts 键（结构为项目回报草案），并同时写
-// projectApprovalDrafts 兼容键供既有历史回放端读取——只写其中一键都会让某一端
-// 渲染为空。落库端两键由 project_approval.go 的组装处同时写入，这里按同样
-// 方式构造载荷并断言两键内容一致。
+// 载荷只写 approvalDrafts 协议标准键（结构为项目回报草案），不再写
+// projectApprovalDrafts 兼容键——前端已统一到标准键，双键会让人误读成两份
+// 草案。
 func TestProjectApprovalPayloadUsesApprovalDraftsKey(t *testing.T) {
 	drafts := marshalDraftsField([]*ProjectApprovalDraft{{
 		DraftID:            "D1",
@@ -242,10 +241,9 @@ func TestProjectApprovalPayloadUsesApprovalDraftsKey(t *testing.T) {
 		Status:             ProjectApprovalStatusEditing,
 	}})
 	p := &AIChatEventPayload{
-		Intent:                string(IntentProjectApproval),
-		EventType:             AIEventProjectApprovalDraft,
-		ApprovalDrafts:        drafts,
-		ProjectApprovalDrafts: drafts,
+		Intent:         string(IntentProjectApproval),
+		EventType:      AIEventProjectApprovalDraft,
+		ApprovalDrafts: drafts,
 	}
 	b := marshalAIChatEventPayload(p)
 	if b == nil {
@@ -255,16 +253,12 @@ func TestProjectApprovalPayloadUsesApprovalDraftsKey(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	// 兼容键与标准键同时输出同一份数组：历史回放端读任意一个都能显示。
-	if _, ok := m["projectApprovalDrafts"]; !ok {
-		t.Fatalf("载荷应同时写 projectApprovalDrafts 兼容键: %s", b)
+	if _, ok := m["projectApprovalDrafts"]; ok {
+		t.Fatalf("兼容键 projectApprovalDrafts 应已移除: %s", b)
 	}
 	arr, ok := m["approvalDrafts"].([]interface{})
 	if !ok || len(arr) != 1 {
 		t.Fatalf("approvalDrafts 缺失或长度不对: %s", b)
-	}
-	if compat, ok := m["projectApprovalDrafts"].([]interface{}); !ok || len(compat) != len(arr) {
-		t.Fatalf("兼容键数组应与 approvalDrafts 一致: %s", b)
 	}
 	d := arr[0].(map[string]interface{})
 	if d["draftId"] != "D1" || d["activityId"] != "ACT-1" || d["status"] != "editing" {

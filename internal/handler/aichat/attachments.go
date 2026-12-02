@@ -72,6 +72,16 @@ func hoistDataFrameUploads(req *AIChatRequest) {
 	if req == nil {
 		return
 	}
+	// 记录数据框提升附件的起始下标（顶层公共附件在前、数据框交付物在后）：
+	// processUploads 后 processedAttachments 与 req.Attachments 同序，据此
+	// 定位交付物附件，供汇报流程把提取内容内联进结构化上下文。
+	req.dataFrameAttachmentOffset = len(req.Attachments)
+	// 已见内容集合：顶层与数据框同内容的附件只保留顶层一份，数据框内重复
+	// 元素也只提升一次。
+	seenAttachments := make(map[string]struct{}, len(req.Attachments))
+	for _, att := range req.Attachments {
+		seenAttachments[att.Data] = struct{}{}
+	}
 	for _, raw := range []json.RawMessage{req.ProjectTaskItemData, req.ItemData} {
 		if !rawPayloadPresent(raw) {
 			continue
@@ -80,7 +90,8 @@ func hoistDataFrameUploads(req *AIChatRequest) {
 		if err := json.Unmarshal(raw, &obj); err != nil {
 			continue
 		}
-		if v, ok := obj["images"]; ok && rawPayloadPresent(v) {
+		// 键名大小写不敏感：OPLM 前端在数据框内用帕斯卡命名（Attachments/Images）。
+		if v, ok := dataFrameKey(obj, "images"); ok && rawPayloadPresent(v) {
 			var elems []struct {
 				Data string `json:"data"`
 			}
@@ -92,7 +103,7 @@ func hoistDataFrameUploads(req *AIChatRequest) {
 				}
 			}
 		}
-		if v, ok := obj["attachments"]; ok && rawPayloadPresent(v) {
+		if v, ok := dataFrameKey(obj, "attachments"); ok && rawPayloadPresent(v) {
 			var elems []struct {
 				Data     string `json:"data"`
 				FileName string `json:"file_name"`
@@ -100,19 +111,23 @@ func hoistDataFrameUploads(req *AIChatRequest) {
 			}
 			if err := json.Unmarshal(v, &elems); err == nil {
 				for _, att := range elems {
-					if att.Data != "" {
-						req.Attachments = append(req.Attachments, AIAttachmentUpload{
-							Data:     att.Data,
-							FileName: att.FileName,
-							FileSize: att.FileSize,
-						})
+					if att.Data == "" {
+						continue
 					}
+					if _, dup := seenAttachments[att.Data]; dup {
+						continue
+					}
+					seenAttachments[att.Data] = struct{}{}
+					req.Attachments = append(req.Attachments, AIAttachmentUpload{
+						Data:     att.Data,
+						FileName: att.FileName,
+						FileSize: att.FileSize,
+					})
 				}
 			}
 		}
 	}
 	req.Images = dedupeUploadImages(req.Images)
-	req.Attachments = dedupeUploadAttachments(req.Attachments)
 }
 
 // dedupeUploadImages 按内联 data 去重图片，保持首次出现顺序。
@@ -125,20 +140,6 @@ func dedupeUploadImages(images []AIImageAttachment) []AIImageAttachment {
 		}
 		seen[img.Data] = struct{}{}
 		out = append(out, img)
-	}
-	return out
-}
-
-// dedupeUploadAttachments 按内联 data 去重文件附件，保持首次出现顺序。
-func dedupeUploadAttachments(atts []AIAttachmentUpload) []AIAttachmentUpload {
-	seen := make(map[string]struct{}, len(atts))
-	out := atts[:0:0]
-	for _, att := range atts {
-		if _, dup := seen[att.Data]; dup {
-			continue
-		}
-		seen[att.Data] = struct{}{}
-		out = append(out, att)
 	}
 	return out
 }

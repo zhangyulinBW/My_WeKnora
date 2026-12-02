@@ -6,6 +6,7 @@ package aichat
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -59,6 +60,21 @@ type AIChatRequest struct {
 	imageURLs            []string
 	imageDescription     string
 	hasUploads           bool
+	// dataFrameAttachmentOffset 是数据框提升附件在 req.Attachments 中的起始下标
+	// （顶层公共附件在前、数据框交付物在后）。processUploads 后
+	// processedAttachments 与 req.Attachments 同序，据此定位交付物附件，
+	// 供汇报流程把提取内容内联进结构化上下文（quick-answer 智能体不做工具
+	// 循环，无法通过 read_file 读取 on_demand 附件）。
+	dataFrameAttachmentOffset int
+}
+
+// dataFrameAttachments 返回数据框内提升的交付物附件（processedAttachments
+// 尾部区间，与 req.Attachments 同序）；无提升附件时返回 nil。
+func (r *AIChatRequest) dataFrameAttachments() types.MessageAttachments {
+	if r == nil || r.dataFrameAttachmentOffset <= 0 || r.dataFrameAttachmentOffset >= len(r.processedAttachments) {
+		return nil
+	}
+	return r.processedAttachments[r.dataFrameAttachmentOffset:]
 }
 
 // hasInlineUploads 报告请求是否携带内联图片或文件（message 阶段才有效）。
@@ -262,12 +278,9 @@ type AIChatEventPayload struct {
 	// ApprovalDrafts 是 approval / project_approval 意图后端组装后的草案数组，
 	// 与实时流使用同一个 approvalDrafts 键：流程签审为签审草案，项目汇报为
 	// 项目回报草案，前端按 eventType 判别结构。用 RawMessage 承载以兼容两种
-	// 结构，避免同结构重名 tag 被 encoding/json 静默丢弃。
+	// 结构，避免同结构重名 tag 被 encoding/json 静默丢弃。项目汇报草案不再
+	// 写 projectApprovalDrafts 兼容键（前端已统一到 approvalDrafts）。
 	ApprovalDrafts json.RawMessage `json:"approvalDrafts,omitempty"`
-	// ProjectApprovalDrafts 是项目汇报草案的兼容键：历史回放端此前按该键读取，
-	// 现在与 approvalDrafts 同时输出同一份数组，前端读任意一个都能显示；
-	// 待前端统一到 approvalDrafts 后可移除。
-	ProjectApprovalDrafts json.RawMessage `json:"projectApprovalDrafts,omitempty"`
 	// SelectedTasks 是 approval_search 意图筛选出的任务绑定（activityId +
 	// assignmentId）。回放时前端按绑定在本地任务索引中定位，找不到需容错。
 	SelectedTasks []ApprovalTaskRef `json:"selectedTasks,omitempty"`
@@ -303,11 +316,11 @@ func marshalAIChatEventPayload(p *AIChatEventPayload) types.JSON {
 	return types.JSON(b)
 }
 
-// aiChatRequestItemDataLimit 是请求载荷中 itemData 的单轮体积上限（字节）。
-// largeTable / 项目页的 itemData 可达上百 KB，逐轮全量落库会放大 messages
-// 表与 load 响应体积；超限时省略并置 itemDataOmitted=true。最新 itemData
-// 快照本就由 start / approval_context 行承载，审计语义仍然完整。
-const aiChatRequestItemDataLimit = 64 << 10
+// aiChatRequestItemDataLimit 是请求载荷中数据框字段（itemData /
+// projectTask_itemData）的单轮落库体积上限（字节）。largeTable / 项目页的
+// 数据框可达上百 KB（如 approvalItem 携带全量 ItemType 定义）；脱敏（剥离
+// 内联 base64）后仍超限时省略并置对应 omitted 标记。
+const aiChatRequestItemDataLimit = 256 << 10
 
 // AIChatRequestPayload 是 ai_chat 请求的结构化载荷落库形态，写在 user 消息
 // 行的 ai_chat_payload 列——与 assistant 行的 AIChatEventPayload 同列，靠
@@ -384,7 +397,8 @@ func payloadDataFrameField(raw json.RawMessage) (json.RawMessage, bool) {
 
 // sanitizeDataFrameForPayload 返回数据框 JSON 的脱敏副本：把平铺
 // attachments / images 元素里的 "data"（内联 base64 正文）剥掉，其余字段
-// 原样保留。解析失败或没有内联正文时原文返回。
+// 原样保留。键名大小写不敏感（前端可能发 Attachments/Images）。解析失败或
+// 没有内联正文时原文返回。
 func sanitizeDataFrameForPayload(raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 || string(raw) == "null" {
 		return raw
@@ -395,13 +409,19 @@ func sanitizeDataFrameForPayload(raw json.RawMessage) json.RawMessage {
 	}
 	changed := false
 	for _, key := range []string{"attachments", "images"} {
-		v, ok := obj[key]
+		v, ok := dataFrameKey(obj, key)
 		if !ok || !rawPayloadPresent(v) {
 			continue
 		}
 		stripped := stripInlineDataField(v)
 		if len(stripped) != len(v) || string(stripped) != string(v) {
 			obj[key] = stripped
+			// 原键可能是大小写变体，统一改写为规范小写键。
+			for k := range obj {
+				if k != key && strings.EqualFold(k, key) {
+					delete(obj, k)
+				}
+			}
 			changed = true
 		}
 	}

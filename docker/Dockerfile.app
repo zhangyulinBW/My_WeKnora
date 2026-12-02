@@ -29,7 +29,12 @@ RUN mkdir -p /usr/local/cargo && printf '%s\n' \
     > /usr/local/cargo/config.toml
 # build_browserskill.sh 里的 npx/pnpm 走国内 npm 镜像
 ENV npm_config_registry=https://registry.npmmirror.com
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+# 国内网络：sh.rustup.rs 时通时断。优先走 rsproxy 的 rustup-init 镜像，
+# 失败再回退官方脚本；工具链下载已由 RUSTUP_DIST_SERVER=rsproxy.cn 承载。
+RUN (curl --proto '=https' --tlsv1.2 -sSf https://rsproxy.cn/rustup-init.sh -o /tmp/rustup-init.sh \
+        || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh) \
+    && sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable \
+    && rm -f /tmp/rustup-init.sh
 COPY scripts/build_browserskill.sh scripts/browserskill-release.json ./scripts/
 ARG TARGETOS
 ARG TARGETARCH
@@ -105,8 +110,12 @@ RUN mkdir -p /usr/local/cargo && printf '%s\n' \
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     if [ "$WITH_ANYDOC" = "1" ]; then \
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain stable && \
+        (for u in https://sh.rustup.rs https://rsproxy.cn/rustup-init.sh; do \
+            curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-all-errors --retry-delay 3 \
+                "$u" -o /tmp/rustup-init.sh && break; \
+        done) && \
+        sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable && \
+        rm -f /tmp/rustup-init.sh && \
         ./scripts/build-anydoc-lib.sh; \
     fi
 
@@ -142,15 +151,20 @@ COPY --from=browserskill /opt/weknora/browserskill /opt/weknora/browserskill
 # Create a non-root user first
 RUN useradd -m -s /bin/bash appuser
 
-# First, install ca-certificates (via the mirror when specified — apt verifies
-# package signatures with the baked-in archive keys, so the plain-HTTP mirror
-# is safe even before CA certs exist)
+# Install ca-certificates. With APK_MIRROR_ARG set, swap to the mirror first
+# (plain-HTTP mirrors such as ustc work without a trust store) and fall back to
+# the default Debian source if the mirror fails — some mirrors (e.g.
+# mirrors.tencent.com) redirect apt to HTTPS, which fails before a CA bundle
+# exists, while deb.debian.org itself may be unreachable from some networks.
+# Same two-step order as the browserskill stage above.
 RUN if [ -n "$APK_MIRROR_ARG" ]; then \
-        sed -i "s@deb.debian.org@${APK_MIRROR_ARG}@g" /etc/apt/sources.list.d/debian.sources; \
-    fi && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates && \
-    rm -rf /var/lib/apt/lists/*
+        cp /etc/apt/sources.list.d/debian.sources /tmp/debian.sources.bak && \
+        sed -i "s@deb.debian.org@${APK_MIRROR_ARG}@g" /etc/apt/sources.list.d/debian.sources && \
+        { apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*; } || \
+        { cp /tmp/debian.sources.bak /etc/apt/sources.list.d/debian.sources && apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*; }; \
+    else \
+        apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*; \
+    fi
 
 # Then switch to mirror if specified and install other packages
 # 国内网络：pypi.org / astral.sh 常不可达。PIP_INDEX_URL 让 pip 组件升级与

@@ -23,6 +23,8 @@ package aichat
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -181,9 +183,25 @@ func resolveReportDeliverables(dataRaw json.RawMessage, req *AIChatRequest) *pro
 	return synthesizeReportDeliverables(req)
 }
 
+// dataFrameKey 从数据框对象里按大小写不敏感解析取键：精确匹配优先，其次
+// 不区分大小写扫描。OPLM 前端在数据框内用帕斯卡命名（AdditionalItems/
+// Attachments/Images），与顶层字段的大小写不敏感语义保持一致。未命中返回
+// (nil, false)。
+func dataFrameKey(obj map[string]json.RawMessage, name string) (json.RawMessage, bool) {
+	if v, ok := obj[name]; ok {
+		return v, true
+	}
+	for k, v := range obj {
+		if strings.EqualFold(k, name) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
 // flatReportDeliverables 读取数据框内平铺的交付物字段。只要三个键中出现
-// 任意一个（包括空数组/null）就视为本任务有独立交付物定义；全部缺失时返回
-// nil，交回顶层合成逻辑。
+// 任意一个（包括空数组/null，键名大小写不敏感）就视为本任务有独立交付物
+// 定义；全部缺失时返回 nil，交回顶层合成逻辑。
 func flatReportDeliverables(raw json.RawMessage) *projectReportDeliverables {
 	if !rawPayloadPresent(raw) {
 		return nil
@@ -192,9 +210,9 @@ func flatReportDeliverables(raw json.RawMessage) *projectReportDeliverables {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil
 	}
-	additionalItems, hasAdditional := obj["additionalItems"]
-	attachments, hasAttachments := obj["attachments"]
-	images, hasImages := obj["images"]
+	additionalItems, hasAdditional := dataFrameKey(obj, "additionalItems")
+	attachments, hasAttachments := dataFrameKey(obj, "attachments")
+	images, hasImages := dataFrameKey(obj, "images")
 	if !hasAdditional && !hasAttachments && !hasImages {
 		return nil
 	}
@@ -344,8 +362,9 @@ func marshalReportDeliverableSlice(items interface{}) json.RawMessage {
 }
 
 // withFlatReportDeliverables 把平铺交付物字段写进数据框原文（itemData 或
-// projectTask_itemData），其余字段原样保留。写入前先清掉同名字段，保证进入
-// 模型上下文的数据框不会携带附件/图片的 base64 正文。
+// projectTask_itemData），其余字段原样保留。写入前先清掉同名字段（含
+// AdditionalItems/Attachments/Images 等大小写变体），保证进入模型上下文的
+// 数据框使用规范小写键且不携带附件/图片的 base64 正文。
 func withFlatReportDeliverables(raw json.RawMessage, rd *projectReportDeliverables) (json.RawMessage, error) {
 	if rd == nil {
 		return raw, nil
@@ -356,9 +375,13 @@ func withFlatReportDeliverables(raw json.RawMessage, rd *projectReportDeliverabl
 			return nil, err
 		}
 	}
-	delete(obj, "additionalItems")
-	delete(obj, "attachments")
-	delete(obj, "images")
+	for _, name := range []string{"additionalItems", "attachments", "images"} {
+		for k := range obj {
+			if strings.EqualFold(k, name) {
+				delete(obj, k)
+			}
+		}
+	}
 	if len(rd.AdditionalItems) > 0 {
 		obj["additionalItems"] = rd.AdditionalItems
 	}
@@ -369,6 +392,65 @@ func withFlatReportDeliverables(raw json.RawMessage, rd *projectReportDeliverabl
 		obj["images"] = rd.Images
 	}
 	return json.Marshal(obj)
+}
+
+// projectDeliverableFile 是随回报任务交付物交付给模型的提取文件：提取内容
+// 直接内联。汇报智能体为 quick-answer 模式、不做工具循环，无法通过
+// read_file 读取 on_demand 附件，因此内容必须随结构化上下文一次性给出。
+type projectDeliverableFile struct {
+	FileName string `json:"file_name"`
+	FileType string `json:"file_type,omitempty"`
+	FileSize int64  `json:"file_size,omitempty"`
+	// Content 是附件的提取文本（超过上限时截断并注明）。
+	Content string `json:"content,omitempty"`
+	// ContentNote 说明提取内容缺失或截断的原因，模型据此如实告知用户。
+	ContentNote string `json:"contentNote,omitempty"`
+}
+
+// 交付物文件提取内容的内联上限：单文件与合计（字符数）。超出部分不再内联，
+// 由 ContentNote 说明，避免把超大文档塞进提示词。
+const (
+	deliverableFileContentMaxRunes      = 6000
+	deliverableFileContentTotalMaxRunes = 30000
+)
+
+// buildDeliverableFileContents 把交付物附件的提取文本组装为内联形态。
+// 无提取内容的文件保留条目并注明原因（模型不得对没有依据的内容编造）。
+func buildDeliverableFileContents(atts types.MessageAttachments) []projectDeliverableFile {
+	if len(atts) == 0 {
+		return nil
+	}
+	files := make([]projectDeliverableFile, 0, len(atts))
+	total := 0
+	for _, att := range atts {
+		f := projectDeliverableFile{
+			FileName: att.FileName,
+			FileType: att.FileType,
+			FileSize: att.FileSize,
+		}
+		content := strings.TrimSpace(att.Content)
+		runes := []rune(content)
+		switch {
+		case len(runes) == 0:
+			f.ContentNote = "未能提取到文本内容"
+		case total >= deliverableFileContentTotalMaxRunes:
+			f.ContentNote = fmt.Sprintf("全部交付物提取内容合计超过 %d 字上限，本轮省略", deliverableFileContentTotalMaxRunes)
+		default:
+			limit := deliverableFileContentTotalMaxRunes - total
+			if limit > deliverableFileContentMaxRunes {
+				limit = deliverableFileContentMaxRunes
+			}
+			if len(runes) > limit {
+				f.Content = string(runes[:limit])
+				f.ContentNote = fmt.Sprintf("提取内容过长已截断（原 %d 字）", len(runes))
+			} else {
+				f.Content = content
+			}
+			total += len([]rune(f.Content))
+		}
+		files = append(files, f)
+	}
+	return files
 }
 
 // buildGeneratedDeliverables 把本轮产出资料（数据框平铺交付物的 AdditionalItems

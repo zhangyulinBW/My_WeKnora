@@ -416,6 +416,10 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 	if reportDeliverables != nil {
 		generatedItems = reportDeliverables.AdditionalItems
 	}
+	// 数据框交付物附件的提取内容直接内联进结构化上下文：quick-answer 汇报
+	// 智能体不做工具循环，on_demand 附件（read_file）的内容模型消费不到，
+	// 必须随 metadata 一次性给出，否则模型只能看到元数据而无法按内容填写。
+	deliverableFiles := buildDeliverableFileContents(req.dataFrameAttachments())
 
 	// 持久化用户消息，保证会话历史完整。projectApproval 页面的汇报请求允许
 	// 携带图片/附件（见 intent.go 的路由例外），随用户消息持久化，多轮历史
@@ -438,7 +442,7 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 	// 绑定与输入事实：逐笔遍历已添加活动 -> 逐份回报身份成笔 -> 各自的
 	// editing 草案（本轮人工编辑的完整事实）。
 	tasks := buildProjectTaskSet(data)
-	metadata := buildProjectApprovalMetadata(page, req.ApprovalTaskIndex, effectiveDataRaw, req.AdditionalItems, singleDataItem, tasks)
+	metadata := buildProjectApprovalMetadata(page, req.ApprovalTaskIndex, effectiveDataRaw, req.AdditionalItems, singleDataItem, tasks, deliverableFiles)
 
 	// 与签核草稿流一致：优先使用项目签审 agent 自己配置的模型，
 	// ai_chat.model_id 只在其未声明模型时兜底（经 QARequest.SummaryModelID）。
@@ -533,6 +537,7 @@ func buildProjectApprovalMetadata(
 	additionalItems json.RawMessage,
 	pageItem json.RawMessage,
 	tasks *projectTaskSet,
+	deliverableFiles []projectDeliverableFile,
 ) types.JSON {
 	activeTasks := make([]*ProjectTaskBinding, 0, len(tasks.tasks))
 	editingDrafts := make([]*ProjectApprovalDraft, 0, len(tasks.tasks))
@@ -543,13 +548,14 @@ func buildProjectApprovalMetadata(
 		}
 	}
 	payload := struct {
-		Page              *AIPageContext          `json:"page,omitempty"`
-		ApprovalTaskIndex json.RawMessage         `json:"approvalTaskIndex,omitempty"`
-		ItemData          json.RawMessage         `json:"itemData,omitempty"`
-		AdditionalItems   json.RawMessage         `json:"additionalItems,omitempty"`
-		PageItem          json.RawMessage         `json:"pageItem,omitempty"`
-		ActiveTasks       []*ProjectTaskBinding   `json:"activeTasks,omitempty"`
-		EditingDrafts     []*ProjectApprovalDraft `json:"editingDrafts,omitempty"`
+		Page              *AIPageContext           `json:"page,omitempty"`
+		ApprovalTaskIndex json.RawMessage          `json:"approvalTaskIndex,omitempty"`
+		ItemData          json.RawMessage          `json:"itemData,omitempty"`
+		AdditionalItems   json.RawMessage          `json:"additionalItems,omitempty"`
+		PageItem          json.RawMessage          `json:"pageItem,omitempty"`
+		ActiveTasks       []*ProjectTaskBinding    `json:"activeTasks,omitempty"`
+		EditingDrafts     []*ProjectApprovalDraft  `json:"editingDrafts,omitempty"`
+		DeliverableFiles  []projectDeliverableFile `json:"deliverableFiles,omitempty"`
 	}{
 		Page:              page,
 		ApprovalTaskIndex: approvalTaskIndex,
@@ -558,6 +564,7 @@ func buildProjectApprovalMetadata(
 		PageItem:          pageItem,
 		ActiveTasks:       activeTasks,
 		EditingDrafts:     editingDrafts,
+		DeliverableFiles:  deliverableFiles,
 	}
 	b, _ := json.Marshal(payload)
 	return types.JSON(b)
@@ -744,16 +751,14 @@ func (t *projectApprovalDraftTranslator) subscribe(bus *event.EventBus) {
 
 		// 终止事件结构化载荷落库：草案 JSON 只在这里持久化（Content 保持
 		// 正文纯文本不变），供官方历史接口回放草案卡片。放在契约校验与草案
-		// 组装之后，违约/错误轮次不会留下不可用草案的载荷。
-		// 草案同时写入 approvalDrafts（协议标准键、实时流同键）与
-		// projectApprovalDrafts（历史回放端沿用的兼容键），读任意一个都能显示。
+		// 组装之后，违约/错误轮次不会留下不可用草案的载荷。草案只写
+		// approvalDrafts 协议标准键（与实时流同键），不再写兼容键。
 		payloadDrafts := marshalDraftsField(drafts)
 		t.asstMsg.AIStructuredPayload = marshalAIChatEventPayload(&AIChatEventPayload{
-			Intent:                string(IntentProjectApproval),
-			EventType:             AIEventProjectApprovalDraft,
-			ApprovalDrafts:        payloadDrafts,
-			ProjectApprovalDrafts: payloadDrafts,
-			Suggestions:           suggestions,
+			Intent:         string(IntentProjectApproval),
+			EventType:      AIEventProjectApprovalDraft,
+			ApprovalDrafts: payloadDrafts,
+			Suggestions:    suggestions,
 		})
 		if err := t.h.messageService.UpdateMessage(updateCtx, t.asstMsg); err != nil {
 			logger.Warnf(ctx, "failed to persist ai chat payload for message %s: %v", t.asstMsg.ID, err)
