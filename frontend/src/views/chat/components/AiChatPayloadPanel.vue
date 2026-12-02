@@ -5,6 +5,16 @@
         <t-icon name="code" size="14px" class="ai-payload-panel__icon" />
         <span class="ai-payload-panel__label">{{ label }}</span>
         <span v-if="tagText" class="ai-payload-panel__tag">{{ tagText }}</span>
+        <span class="ai-payload-panel__spacer" />
+        <t-button
+          variant="text"
+          size="small"
+          class="ai-payload-panel__copy"
+          :title="t('common.copy')"
+          @click.stop.prevent="handleCopy"
+        >
+          <template #icon><t-icon name="copy" /></template>
+        </t-button>
       </summary>
       <pre class="ai-payload-panel__pre">{{ prettyJson }}</pre>
     </details>
@@ -14,10 +24,12 @@
 <script setup>
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { copyWithToast } from '@/utils/clipboard';
 
 // ai_chat 结构化载荷（ai_chat_payload 列）：官方历史接口随消息返回，
 // 本组件以折叠面板展示其 JSON。assistant 行是终止事件载荷（返回），
 // user 行是请求载荷（direction=request），label/tag 按方向区分。
+// 标题栏右侧提供复制按钮：把完整 JSON 写入剪贴板（无需展开面板）。
 const props = defineProps({
   payload: { type: Object, default: null },
 });
@@ -34,6 +46,11 @@ const prettyJson = computed(() => {
     return String(props.payload);
   }
 });
+
+// 复制完整载荷 JSON 到剪贴板；click.stop.prevent 避免触发 <summary> 的展开/收起。
+const handleCopy = () => {
+  copyWithToast(prettyJson.value, 'common.copySuccess', 'common.copyFailed');
+};
 </script>
 
 <style scoped>
@@ -74,6 +91,14 @@ const prettyJson = computed(() => {
   transform: rotate(90deg);
 }
 
+.ai-payload-panel__icon {
+  flex-shrink: 0;
+}
+
+.ai-payload-panel__label {
+  flex-shrink: 0;
+}
+
 .ai-payload-panel__tag {
   padding: 0 6px;
   border-radius: 4px;
@@ -81,6 +106,21 @@ const prettyJson = computed(() => {
   color: var(--td-brand-color, #0052d9);
   font-family: monospace;
   font-size: 11px;
+}
+
+/* 把复制按钮推到行尾 */
+.ai-payload-panel__spacer {
+  flex: 1;
+}
+
+.ai-payload-panel__copy {
+  flex-shrink: 0;
+  padding: 0 4px;
+  color: var(--td-text-color-placeholder, #999);
+}
+
+.ai-payload-panel__copy:hover {
+  color: var(--td-brand-color, #0052d9);
 }
 
 .ai-payload-panel__pre {
