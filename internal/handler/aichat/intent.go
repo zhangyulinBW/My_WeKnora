@@ -185,14 +185,14 @@ func (h *AIChatHandler) handleMessage(
 	agent *types.CustomAgent,
 	tenantID uint64,
 ) {
+	// 会话在入口解析一次：页面回退、意图历史与意图落库共用，避免重复查询。
 	// 消息请求可能省略 page（协议允许省略未变化字段），而意图分类与
 	// search/approval 门控都依赖页面类型：回退最近一次 start 同步的页面，
 	// 保证 processApproval 会话的 approval 判定不因省略 page 而失效。
-	if req.Page == nil {
-		if session, err := h.getOrCreateSession(ctx, req.ConversationID, tenantID); err == nil && session != nil {
-			if p, _, _, _, _ := h.loadStartContext(ctx, session.ID); p != nil {
-				req.Page = p
-			}
+	session, _ := h.getOrCreateSession(ctx, req.ConversationID, tenantID)
+	if req.Page == nil && session != nil {
+		if p, _, _, _, _ := h.loadStartContext(ctx, session.ID); p != nil {
+			req.Page = p
 		}
 	}
 
@@ -204,8 +204,11 @@ func (h *AIChatHandler) handleMessage(
 	// 与图片随 QARequest 注入汇报流程。
 	intent := IntentNormal
 	if !req.hasUploads || (req.Page != nil && req.Page.PageType == PageTypeProjectApproval) || rawPayloadPresent(req.ProjectTaskItemData) {
+		// 最近对话只用于消解指代与省略；当前消息仍是分类主依据
+		// （classifyIntent 会把当前消息放在提示词最后并标注「以此为准」）。
+		history := h.loadIntentHistory(ctx, session, req.Message)
 		var err error
-		intent, err = h.classifyIntent(ctx, req.Message, req.Page, agent)
+		intent, err = h.classifyIntent(ctx, req.Message, req.Page, agent, history)
 		if err != nil {
 			logger.Warnf(ctx, "AI chat intent classification failed, defaulting to normal: %v", err)
 			intent = IntentNormal
@@ -328,7 +331,7 @@ func (h *AIChatHandler) handleMessage(
 		intent = IntentNormal
 	}
 
-	h.persistIntent(ctx, req, tenantID, intent)
+	h.persistIntent(ctx, session, req, intent)
 
 	// 意图注册表分发：新增意图无需改这里。
 	handler := h.intents.resolve(intent)
@@ -428,12 +431,16 @@ func (h *AIChatHandler) shouldProjectApprovalSearch(ctx context.Context, req *AI
 // 返回类型化的 Intent。若意图智能体未声明自身模型，则回退到 ai_chat.model_id，
 // 再回退到主智能体的模型。
 //
+// history 是最近若干轮 user/assistant 纯文本，只用于消解指代与省略；
+// 当前消息始终放在提示词最后并标注「以此为准」，避免历史覆盖当前明确指令。
+//
 // 模型输出被归一化后与已知意图比对：命中则返回对应 Intent，未命中回退 IntentNormal。
 func (h *AIChatHandler) classifyIntent(
 	ctx context.Context,
 	message string,
 	page *AIPageContext,
 	mainAgent *types.CustomAgent,
+	history []chat.Message,
 ) (Intent, error) {
 	intentAgent, err := h.resolveIntentAgent(ctx)
 	if err != nil {
@@ -455,6 +462,15 @@ func (h *AIChatHandler) classifyIntent(
 	user := "用户消息：" + message
 	if page != nil && page.PageType != "" {
 		user += "\n页面类型：" + page.PageType
+	}
+	// 历史在前、当前消息在后：模型对末尾内容更敏感，且标题明确要求以
+	// 当前消息为准。没有历史时保持原有单轮格式不变。
+	if historyText := formatIntentHistory(history); historyText != "" {
+		user = "【最近对话】（仅用于消解指代与省略，意图判断以【当前用户消息】为准；" +
+			"历史中的请求不要在本轮重复执行）\n" +
+			historyText +
+			"\n\n【当前用户消息】（意图判断以此为准）\n" +
+			user
 	}
 	resp, err := chatModel.Chat(ctx, []chat.Message{
 		{Role: "system", Content: intentAgent.Config.SystemPrompt},
@@ -678,9 +694,9 @@ func looksLikeSkillRequest(req *AIChatRequest) bool {
 
 // persistIntent 将分类得到的意图作为专用的 "intent" 消息存入消息表。
 // 历史构建器只会消费 user/assistant 角色，因此该消息可查询但不会污染 LLM 上下文。
-func (h *AIChatHandler) persistIntent(ctx context.Context, req *AIChatRequest, tenantID uint64, intent Intent) {
-	session, err := h.getOrCreateSession(ctx, req.ConversationID, tenantID)
-	if err != nil || session == nil {
+// session 由 handleMessage 入口统一解析；为空时跳过落库。
+func (h *AIChatHandler) persistIntent(ctx context.Context, session *types.Session, req *AIChatRequest, intent Intent) {
+	if session == nil {
 		return
 	}
 	content, _ := json.Marshal(map[string]string{"intent": string(intent)})

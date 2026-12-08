@@ -57,7 +57,9 @@ Chat (handler.go)
 ```
 handleMessage
  ├─ classifyIntent      用 intent_agent_id 的模型对消息分类，输出 Intent
- │                      （approval / approval_search 需意图智能体提示词含对应输出类别，
+ │                      （最近 user/assistant 对话作为指代消解上下文一起传入，
+ │                       当前消息排在最后并标注为准；内部角色消息不注入；
+ │                       approval / approval_search 需意图智能体提示词含对应输出类别，
  │                       见 APPROVAL_PROMPT.md / APPROVAL_SEARCH_PROMPT.md）
  ├─ shouldSearch        search 意图仅在「search_enabled=true 且页面为 largeTable」时保留
  ├─ shouldApprove       approval 意图仅在「approval_enabled=true 且页面为 processApproval」时保留
