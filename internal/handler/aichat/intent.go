@@ -196,14 +196,21 @@ func (h *AIChatHandler) handleMessage(
 		}
 	}
 
-	// 携带附件/图片的消息默认走 normal：结构化搜索面向表格筛选，附件内容
-	// 对条件生成没有意义；且「仅附件无文本」的消息也无法做意图分类。
-	// 两个例外：下方 skill 兜底（Excel 附件 + 转换诉求覆盖为 skill）；
-	// projectApproval 页面（项目任务汇报智能体支持图片/附件，如贴截图说明
-	// 修改点）——带附件的回报请求仍做意图分类，命中 project_approval 时附件
-	// 与图片随 QARequest 注入汇报流程。
+	// 携带附件/图片的消息默认走 normal，且不做意图分类（「仅附件无文本」的
+	// 消息无法分类）。三个例外：
+	// - largeTable 页面（搜索开关开启）且消息带文本：附件/图片是条件生成的
+	//   分析来源，是否搜索仍由意图模型判定，命中 search 时附件与图片随
+	//   QARequest 注入搜索流程（见 uploadsGoThroughIntent）。
+	// - 下方 skill 兜底（Excel 附件 + 转换诉求覆盖为 skill）。
+	// - projectApproval 页面（项目任务汇报智能体支持图片/附件，如贴截图说明
+	//   修改点）——带附件的回报请求仍做意图分类，命中 project_approval 时附件
+	//   与图片随 QARequest 注入汇报流程。
 	intent := IntentNormal
-	if !req.hasUploads || (req.Page != nil && req.Page.PageType == PageTypeProjectApproval) || rawPayloadPresent(req.ProjectTaskItemData) {
+	classify := !req.hasUploads ||
+		(req.Page != nil && req.Page.PageType == PageTypeProjectApproval) ||
+		rawPayloadPresent(req.ProjectTaskItemData) ||
+		h.uploadsGoThroughIntent(ctx, req, tenantID)
+	if classify {
 		// 最近对话只用于消解指代与省略；当前消息仍是分类主依据
 		// （classifyIntent 会把当前消息放在提示词最后并标注「以此为准」）。
 		history := h.loadIntentHistory(ctx, session, req.Message)
@@ -370,6 +377,17 @@ func (h *AIChatHandler) shouldSearch(ctx context.Context, req *AIChatRequest, te
 	}
 	page := h.gatePage(ctx, req, tenantID)
 	return page != nil && page.PageType == "largeTable"
+}
+
+// uploadsGoThroughIntent 报告带附件/图片的请求是否仍交给意图模型分类：页面
+// 为 largeTable 且搜索开关开启、消息带文本时成立。此时附件/图片是条件生成
+// 的分析来源，是否搜索由意图模型判定，不因带上传而一律归 normal。仅附件无
+// 文本的消息没有分类依据，仍走 normal。
+func (h *AIChatHandler) uploadsGoThroughIntent(ctx context.Context, req *AIChatRequest, tenantID uint64) bool {
+	if strings.TrimSpace(req.Message) == "" {
+		return false
+	}
+	return h.shouldSearch(ctx, req, tenantID)
 }
 
 // shouldApprove 判断当前请求是否应走签审草案流程：

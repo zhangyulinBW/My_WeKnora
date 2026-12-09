@@ -80,6 +80,25 @@ handleMessage
 否则回退 `normal` 流式问答。例如 `singleData` 场景（答案就在 `itemdata` 里）会回退 normal，
 由 Agent 直接基于数据流式回答。
 
+### 带附件 / 图片的搜索条件生成
+
+附件与图片可以作为条件生成的分析来源（从内容中分析出条件，而不是只看用户文字）：
+
+- **路由**：带附件/图片的消息默认归 `normal` 且不做意图分类；例外是 largeTable 页面
+  （搜索开关开启）且消息带文本——仍交给意图模型分类（`intent.go` 的
+  `uploadsGoThroughIntent`），判为 `search` 才进入搜索流程，不因带上传而强制搜索。
+  仅附件无文本、非 largeTable 页面的请求没有分类依据，保持 `normal`；skill 兜底
+  （Excel 附件 + 转换诉求）与分析类守卫照常生效。
+- **注入**：判为 `search` 后，已落存储的附件与图片随 `QARequest`
+  （`Attachments` / `ImageURLs` / `ImageDescription`）进入 search agent，方式与 normal 流
+  一致：文档内容由 AgentQA 拼进 query，图片按 search agent 模型的视觉能力直传或以
+  描述降级（search agent 配置的模型不支持视觉时需配置 VLM，否则拿不到图片内容）。
+- **两阶段路径**：`need_search_context` → `search_context` 的第二阶段请求不经过上传
+  处理，附件与图片由 `pendingAction` 从第一阶段回填。
+
+search agent 的系统提示词需相应说明：附件/图片是条件值的分析来源，字段仍必须来自
+`searchFields`。
+
 ## 签核开关（approval_enabled）与签审草案流程
 
 `approval` 意图走签审草案流程，由两个条件共同决定（`intent.go` 的 `shouldApprove`）：

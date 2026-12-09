@@ -28,6 +28,13 @@ type pendingAction struct {
 	RequestID      string
 	Message        string
 	Page           *AIPageContext
+	// 第一阶段 message 已落存储的附件与图片：search_context 请求不是
+	// message 类型、不经过上传处理，带附件的搜索任务靠这里回填，条件
+	// 生成才看得到分析来源。
+	Images           types.MessageImages
+	Attachments      types.MessageAttachments
+	ImageURLs        []string
+	ImageDescription string
 }
 
 // handleSearchMessage 处理搜索意图的消息。
@@ -46,8 +53,9 @@ func (h *AIChatHandler) handleSearchMessage(
 		return
 	}
 
-	// 持久化用户消息，保证会话历史完整。携带附件的消息不会进入搜索意图
-	// （见 handleMessage），这里的附件字段只是防御性落库。
+	// 持久化用户消息，保证会话历史完整：largeTable 上带附件/图片的请求经
+	// 意图模型判为 search 时进入这里（附件是条件生成的分析来源），附件
+	// 同样随消息落库。
 	_, _ = h.messageService.CreateMessage(ctx, &types.Message{
 		SessionID:           session.ID,
 		Role:                "user",
@@ -79,10 +87,14 @@ func (h *AIChatHandler) handleSearchMessage(
 	actionID := uuid.New().String()
 	h.mu.Lock()
 	h.actions[actionID] = &pendingAction{
-		ConversationID: req.ConversationID,
-		RequestID:      req.RequestID,
-		Message:        req.Message,
-		Page:           req.Page,
+		ConversationID:   req.ConversationID,
+		RequestID:        req.RequestID,
+		Message:          req.Message,
+		Page:             req.Page,
+		Images:           req.processedImages,
+		Attachments:      req.processedAttachments,
+		ImageURLs:        req.imageURLs,
+		ImageDescription: req.imageDescription,
 	}
 	h.mu.Unlock()
 
@@ -121,6 +133,12 @@ func (h *AIChatHandler) handleSearchContext(
 	if req.Page == nil {
 		req.Page = action.Page
 	}
+	// 第二阶段请求不经过上传处理：回填第一阶段已落存储的附件与图片，带
+	// 附件的搜索任务在这里才不会丢失分析来源。
+	req.processedImages = action.Images
+	req.processedAttachments = action.Attachments
+	req.imageURLs = action.ImageURLs
+	req.imageDescription = action.ImageDescription
 	session, err := h.getOrCreateSession(ctx, action.ConversationID, tenantID)
 	if err != nil || session == nil {
 		h.writeEvent(c, h.errorEvent(req, "failed to create session"))
@@ -199,10 +217,15 @@ func (h *AIChatHandler) generateAndEmitSearchDraft(
 		CustomAgent:        searchAgent,
 		SummaryModelID:     qaModelID,
 		WebSearchEnabled:   searchAgent.Config.WebSearchEnabled,
-		Metadata:           buildSearchMetadata(page, searchFields, searchBody, itemData, additionalItems, rules),
+		// 附件注入与 normal 流一致：文档内容由 AgentQA 拼进 query，图片按
+		// search agent 模型的视觉能力直传或以描述降级（见 attachments.go）。
+		Attachments:      req.processedAttachments,
+		ImageURLs:        req.imageURLs,
+		ImageDescription: req.imageDescription,
+		Metadata:         buildSearchMetadata(page, searchFields, searchBody, itemData, additionalItems, rules),
 	}
-	logger.Infof(ctx, "[ai-chat] search draft via AgentQA: agent=%s model=%s searchFields=%d",
-		searchAgent.ID, searchAgent.Config.ModelID, len(searchFields))
+	logger.Infof(ctx, "[ai-chat] search draft via AgentQA: agent=%s model=%s searchFields=%d images=%d attachments=%d",
+		searchAgent.ID, searchAgent.Config.ModelID, len(searchFields), len(req.imageURLs), len(req.processedAttachments))
 
 	bus := event.NewEventBus()
 	done := make(chan struct{})
