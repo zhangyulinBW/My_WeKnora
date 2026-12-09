@@ -9,7 +9,9 @@ package aichat
 //     作为通用背景/消息附件处理；只有数据框内平铺的同名字段才代表本笔回报
 //     任务自己的交付物。
 //   - 产出由后端自动转成产出行追加进草案 form.deliverables，模型不输出
-//     deliverables。
+//     deliverables。除数据框内平铺字段外，当前页面记录（singleData 当前单，
+//     或用户明确要求「把当前页面/当前记录作为工作产出或交付物」时的 start
+//     itemData 快照）同样由后端按既有行格式转成产出行候选。
 //
 // 生成行规则（与前端产出行同构的新增行）：
 //   - id 为空、clientId 由后端生成（uuid）、ownerIdentityId 为当前回报人、
@@ -17,7 +19,8 @@ package aichat
 //   - relatedId 取物件 ID（id 或 @aras.id，兼容字符串/对象引用编码），
 //     name 取 label/keyed_name/name，relatedType 取 itemType/@aras.type，
 //     relatedTypeId 取 itemTypeId/@aras.typeId；
-//   - raw 保留原始对象原样（前端可能需要完整资料）；
+//   - raw 统一为前端额外资讯包装结构 {label,itemId,itemData,itemTypeId,
+//     itemTypeName}：已是包装的原样保留，裸记录按映射字段合成并保留原始记录；
 //   - 没有物件 ID 的元素跳过（不生成垃圾行）；
 //   - 与基线 deliverables 按 relatedId 去重，同一物件跨轮重复携带不重复加。
 
@@ -453,20 +456,107 @@ func buildDeliverableFileContents(atts types.MessageAttachments) []projectDelive
 	return files
 }
 
-// buildGeneratedDeliverables 把本轮产出资料（数据框平铺交付物的 AdditionalItems
-// 数组或单对象，以及 singleData 页面当前单）转换为产出行候选数组。只生成有
-// 物件 ID 的行，行内 raw 保留原始对象原样；ownerIdentityID 为当前回报人。
-func buildGeneratedDeliverables(additionalItems, singleDataItem json.RawMessage, ownerIdentityID string) []json.RawMessage {
-	var elems []json.RawMessage
-	if rawPayloadPresent(additionalItems) {
-		if err := json.Unmarshal(additionalItems, &elems); err != nil {
-			// 非数组：单对象（或无法解析的内容）按单个元素处理。
-			elems = []json.RawMessage{additionalItems}
+// pageItemDeliverableRefs 是「当前页面/当前记录」的指代词。刻意不含「当前
+// 任务」：项目回报语境里它指回报任务本身，而不是页面记录。
+var pageItemDeliverableRefs = []string{
+	"当前页面", "当前页", "本页面", "本页", "这个页面", "这一页", "此页面",
+	"当前记录", "当前单", "当前单据", "当前条目", "当前数据", "当前这条",
+	"本条记录", "这条记录",
+}
+
+// pageItemDeliverableKeywords 是产出/交付物诉求词。
+var pageItemDeliverableKeywords = []string{
+	"工作产出", "产出物", "交付物", "交付内容", "产出",
+}
+
+// pageItemDeliverableConsultMarkers 是询问类表述。命中的是咨询（如「当前
+// 页面的产出有哪些？」），不把页面记录自动加入草案。
+var pageItemDeliverableConsultMarkers = []string{
+	"?", "？", "吗", "什么", "怎么", "如何", "哪些", "哪里", "是否",
+	"能不能", "可不可以", "多少",
+}
+
+// pageItemDeliverableNegativeMarkers 是否定/移除表述（如「不要把当前页面
+// 作为交付物」「移除当前页面的产出」）。
+var pageItemDeliverableNegativeMarkers = []string{
+	"不要", "不用", "无需", "不需要", "别把", "别将", "取消", "移除", "删除", "删掉",
+}
+
+// looksLikePageItemDeliverableRequest 判断用户是否明确要求把当前页面/当前
+// 记录作为工作产出或交付物。询问与否定表述不命中，避免把「当前页面的产出
+// 有哪些」这类咨询当成新增产出的指令。
+func looksLikePageItemDeliverableRequest(message string) bool {
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		return false
+	}
+	for _, marker := range pageItemDeliverableNegativeMarkers {
+		if strings.Contains(msg, marker) {
+			return false
 		}
 	}
-	if rawPayloadPresent(singleDataItem) {
-		elems = append(elems, singleDataItem)
+	for _, marker := range pageItemDeliverableConsultMarkers {
+		if strings.Contains(msg, marker) {
+			return false
+		}
 	}
+	hasRef := false
+	for _, ref := range pageItemDeliverableRefs {
+		if strings.Contains(msg, ref) {
+			hasRef = true
+			break
+		}
+	}
+	if !hasRef {
+		return false
+	}
+	for _, kw := range pageItemDeliverableKeywords {
+		if strings.Contains(msg, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolvePageItemDeliverable 返回本轮应作为产出候选的当前页面记录：
+//   - singleData 页面：当前单始终作为候选（既有行为，工作产出就是该页面数据）；
+//   - projectApproval 页面：itemData 是四数组回报载荷而不是页面记录，不参与；
+//   - 其他页面：仅当用户明确要求把当前页面/当前记录作为工作产出或交付物，
+//     且 itemData 与 projectTask_itemData 并存（此时 itemData 才是页面记录）
+//     时参与。
+//
+// pageItem 由调用方按「请求 > 项目签审上下文 > start itemData 快照」回填，
+// 后续消息省略页面数据时仍能读到 start 的当前记录。返回 nil 表示本轮不追加。
+func resolvePageItemDeliverable(page *AIPageContext, projectTaskData bool, message string, pageItem json.RawMessage) json.RawMessage {
+	if !rawPayloadPresent(pageItem) {
+		return nil
+	}
+	pageType := ""
+	if page != nil {
+		pageType = page.PageType
+	}
+	if pageType == PageTypeProjectApproval {
+		return nil
+	}
+	if pageType == "singleData" {
+		return pageItem
+	}
+	if projectTaskData && looksLikePageItemDeliverableRequest(message) {
+		return pageItem
+	}
+	return nil
+}
+
+// buildGeneratedDeliverables 把本轮产出资料（数据框平铺交付物的 AdditionalItems
+// 数组或单对象，以及当前页面记录 pageItem）转换为产出行候选数组。数组载荷
+// 逐元素展开，单对象按单个元素处理；pageItem 若是 {"masterItem": {...}} 的
+// 页面数据框包装，会自动解包出真实页面记录。行格式沿用既有产出行：id 为空、
+// clientId 后端生成、ownerIdentityId 为当前回报人、action 为 add；raw 统一为
+// 额外资讯包装结构（裸记录合成 itemData，已是包装的原样保留）。
+func buildGeneratedDeliverables(additionalItems, pageItem json.RawMessage, ownerIdentityID string) []json.RawMessage {
+	var elems []json.RawMessage
+	elems = appendDeliverableElements(elems, additionalItems)
+	elems = appendPageItemElements(elems, pageItem)
 	rows := make([]json.RawMessage, 0, len(elems))
 	for _, raw := range elems {
 		var f generatedDeliverableFields
@@ -493,11 +583,90 @@ func buildGeneratedDeliverables(additionalItems, singleDataItem json.RawMessage,
 		if rti := string(f.relatedTypeID()); rti != "" {
 			row["relatedTypeId"] = rti
 		}
-		row["raw"] = json.RawMessage(raw)
+		row["raw"] = buildDeliverableRaw(raw, f)
 		b, _ := json.Marshal(row)
 		rows = append(rows, b)
 	}
 	return rows
+}
+
+// generatedDeliverableRaw 是产出行 raw 的统一形态（与前端额外资讯包装
+// 同构）：label/itemId/itemData/itemTypeId/itemTypeName。裸记录（singleData
+// 当前单、deliverableItems 风格对象等）按映射字段合成同一形态，itemData
+// 保留原始记录，避免前端按记录键（@aras.id/keyed_name 等）取不到值。
+type generatedDeliverableRaw struct {
+	Label        string          `json:"label,omitempty"`
+	ItemID       string          `json:"itemId,omitempty"`
+	ItemData     json.RawMessage `json:"itemData,omitempty"`
+	ItemTypeID   string          `json:"itemTypeId,omitempty"`
+	ItemTypeName string          `json:"itemTypeName,omitempty"`
+}
+
+// buildDeliverableRaw 把产出行来源统一成额外资讯包装结构：
+//   - 来源本身已是包装（含 itemId 或 itemData 键）时原样保留，不重复包一层；
+//   - 裸记录按已映射的 label/itemId/itemTypeId/itemTypeName 合成包装，
+//     itemData 放原始记录。
+//
+// 上游已保证有物件 ID 才会生成产出行，这里只做形态归一。
+func buildDeliverableRaw(raw json.RawMessage, f generatedDeliverableFields) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		_, hasItemData := obj["itemData"]
+		_, hasItemID := obj["itemId"]
+		if hasItemData || hasItemID {
+			return raw
+		}
+	}
+	wrapper := generatedDeliverableRaw{
+		Label:        string(f.displayName()),
+		ItemID:       string(f.relatedID()),
+		ItemData:     raw,
+		ItemTypeID:   string(f.relatedTypeID()),
+		ItemTypeName: string(f.relatedType()),
+	}
+	b, err := json.Marshal(wrapper)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+// appendDeliverableElements 把数组载荷展开为逐元素；单对象（或无法解析为
+// 数组的载荷）按单个元素追加。空载荷不追加。
+func appendDeliverableElements(dst []json.RawMessage, raw json.RawMessage) []json.RawMessage {
+	if !rawPayloadPresent(raw) {
+		return dst
+	}
+	var elems []json.RawMessage
+	if err := json.Unmarshal(raw, &elems); err == nil {
+		return append(dst, elems...)
+	}
+	return append(dst, raw)
+}
+
+// appendPageItemElements 追加当前页面记录，并解包 singleData 页面数据框的
+// {"masterItem": ...} 包装（前端把当前记录放在 masterItem 下，真实记录才是
+// 产出行的来源）。包装值可能是对象、数组或再一层包装，递归展开；非包装载荷
+// 按普通元素处理。
+func appendPageItemElements(dst []json.RawMessage, raw json.RawMessage) []json.RawMessage {
+	if !rawPayloadPresent(raw) {
+		return dst
+	}
+	var elems []json.RawMessage
+	if err := json.Unmarshal(raw, &elems); err != nil {
+		elems = []json.RawMessage{raw}
+	}
+	for _, elem := range elems {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(elem, &obj); err == nil {
+			if wrapped, ok := dataFrameKey(obj, "masterItem"); ok && rawPayloadPresent(wrapped) {
+				dst = appendPageItemElements(dst, wrapped)
+				continue
+			}
+		}
+		dst = append(dst, elem)
+	}
+	return dst
 }
 
 // appendGeneratedDeliverables 把生成的产出行追加进表单：基线产出行保持原样

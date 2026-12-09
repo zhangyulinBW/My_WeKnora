@@ -9,7 +9,9 @@ package aichat
 // 区块合并语义（用户要求）：
 //   - 工作任务/工作记录/工作说明：模型未提及（键省略/null）时后端保留输入
 //     基线原值；明确输出时视为已按用户要求转化，整体采用（校验通过后）。
-//   - 工作产出（deliverables）：模型永远不产出，后端始终完整保留基线数组。
+//   - 工作产出（deliverables）：模型永远不产出；后端保留基线数组，并把数据框
+//     内平铺的 additionalItems、以及用户明确要求作为工作产出的当前页面记录
+//     （start itemData 快照）自动追加为候选行。
 //   - actualStart/percentComplete/checkedTaskIds：明确输出才覆盖，否则保留基线。
 //   - operation：沿用输入值，模型不产出。
 //
@@ -52,8 +54,8 @@ type projectApprovalModelDraft struct {
 
 // projectApprovalModelForm 是模型产出的表单区块。区块键「未提及即省略」：
 // 省略（缺键或 null）的区块由后端保留输入基线原值；明确输出的区块必须完整
-// （按基线全量转化，不能只给改动行）。deliverables 不在此结构：产出只由前端
-// 维护，后端始终完整保留基线数组。
+// （按基线全量转化，不能只给改动行）。deliverables 不在此结构：基线由前端
+// 维护，后端完整保留并追加自动生成的候选行。
 type projectApprovalModelForm struct {
 	ActualStart     *flexibleString     `json:"actualStart"`
 	PercentComplete *flexibleInt        `json:"percentComplete"`
@@ -310,15 +312,17 @@ func assembleProjectApprovalDraft(modelDraft projectApprovalModelDraft, task *pr
 // assembleProjectApprovalDrafts 逐份组装模型草案：每份按活动+回报人匹配自己
 // 的任务上下文，沿用该笔 editing 输入草案的 draftId（递增 revision）或创建新
 // 实例（revision 1）。绑定不在已添加集合中的草案已被
-// validateProjectApprovalDrafts 拦截，此处防御性跳过。
-func assembleProjectApprovalDrafts(modelDrafts []projectApprovalModelDraft, tasks *projectTaskSet, additionalItems, singleDataItem json.RawMessage) []*ProjectApprovalDraft {
+// validateProjectApprovalDrafts 拦截，此处防御性跳过。产出行来源包括数据框内
+// 平铺的 additionalItems 与当前页面记录 pageItem（singleData 当前单或用户明确
+// 要求作为工作产出的页面记录）。
+func assembleProjectApprovalDrafts(modelDrafts []projectApprovalModelDraft, tasks *projectTaskSet, additionalItems, pageItem json.RawMessage) []*ProjectApprovalDraft {
 	drafts := make([]*ProjectApprovalDraft, 0, len(modelDrafts))
 	for _, md := range modelDrafts {
 		task := tasks.lookup(md.ActivityID, md.ReporterIdentityID)
 		if task == nil {
 			continue
 		}
-		generated := buildGeneratedDeliverables(additionalItems, singleDataItem, task.binding.ReporterIdentityID)
+		generated := buildGeneratedDeliverables(additionalItems, pageItem, task.binding.ReporterIdentityID)
 		drafts = append(drafts, assembleProjectApprovalDraft(md, task, generated))
 	}
 	return drafts
@@ -368,11 +372,19 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 			}
 		}
 	}
+	// start 阶段落库的 itemData 是项目任务汇报的会话快照：后续 message 通常
+	// 不再重发（其他页面类型的汇报只带 projectTask_itemData 时尤其如此）。
+	// 项目签审上下文比 start 快照新，故先由上下文回填，仍缺失时回退 start
+	// 快照，保证回报与「当前页面作为工作产出」始终能读到 start 的页面数据。
+	startPage, _, _, startItemData, _ := h.loadStartContext(ctx, session.ID)
+	if len(req.ItemData) == 0 && rawPayloadPresent(startItemData) {
+		req.ItemData = startItemData
+	}
 	page := req.Page
 	if page == nil {
-		if p, _, _, _, _ := h.loadStartContext(ctx, session.ID); p != nil {
-			page = p
-			req.Page = p
+		page = startPage
+		if page != nil {
+			req.Page = page
 		}
 	}
 
@@ -384,11 +396,11 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 		dataRaw = req.ProjectTaskItemData
 	}
 
-	// singleData 页面：当前单作为产出候选交给后端生成产出行。
-	var singleDataItem json.RawMessage
-	if page != nil && page.PageType == "singleData" && rawPayloadPresent(req.ItemData) {
-		singleDataItem = req.ItemData
-	}
+	// 当前页面记录作为产出候选：singleData 页面始终是候选（既有行为）；其他
+	// 页面仅在用户明确要求「把当前页面/当前记录作为工作产出或交付物」时加入。
+	// itemData 已在上面按「请求 > 项目签审上下文 > start 快照」回填，后续消息
+	// 省略页面数据时仍能读到 start 的当前记录。
+	pageItem := resolvePageItemDeliverable(page, projectTaskData, req.Message, req.ItemData)
 
 	// itemData 结构无效属于数据错误，不能当「没有必填项」处理。
 	data, err := parseProjectApprovalData(dataRaw)
@@ -442,7 +454,7 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 	// 绑定与输入事实：逐笔遍历已添加活动 -> 逐份回报身份成笔 -> 各自的
 	// editing 草案（本轮人工编辑的完整事实）。
 	tasks := buildProjectTaskSet(data)
-	metadata := buildProjectApprovalMetadata(page, req.ApprovalTaskIndex, effectiveDataRaw, req.AdditionalItems, singleDataItem, tasks, deliverableFiles)
+	metadata := buildProjectApprovalMetadata(page, req.ApprovalTaskIndex, effectiveDataRaw, req.AdditionalItems, pageItem, tasks, deliverableFiles)
 
 	// 与签核草稿流一致：优先使用项目签审 agent 自己配置的模型，
 	// ai_chat.model_id 只在其未声明模型时兜底（经 QARequest.SummaryModelID）。
@@ -501,7 +513,7 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 		itemData:        req.ItemData,
 		additionalItems: req.AdditionalItems,
 		generatedItems:  generatedItems,
-		generatedSingle: singleDataItem,
+		pageItem:        pageItem,
 		tasks:           tasks,
 	})
 	translator.subscribe(bus)
@@ -528,6 +540,7 @@ func (h *AIChatHandler) handleProjectApprovalMessage(
 // buildProjectApprovalMetadata 组装项目回报草案生成的结构化上下文（与
 // buildApprovalMetadata 注入方式一致）。代码只注入数据事实：页面、任务索引、
 // itemData 原文（含草案结束标记）、additionalItems（额外资讯，数组或 JSON）、
+// 当前页面记录 pageItem（singleData 当前单或用户要求作为工作产出的页面记录）、
 // 全部已添加任务的绑定（activeTasks）与各自的 editing 草案（editingDrafts）；
 // 任务指令与输出契约完全由项目签审 agent 的系统提示词定义，避免双份契约。
 func buildProjectApprovalMetadata(
@@ -582,7 +595,7 @@ type projectApprovalDraftDeps struct {
 	itemData        json.RawMessage // itemData 原文（推荐问题生成上下文）
 	additionalItems json.RawMessage // 顶层公共额外资讯（推荐问题上下文，不直接作为本笔交付物）
 	generatedItems  json.RawMessage // 数据框平铺交付物的 additionalItems（产出行来源）
-	generatedSingle json.RawMessage // singleData 页面当前单（产出候选）
+	pageItem        json.RawMessage // 当前页面记录（singleData 当前单或用户要求作为工作产出的页面记录）
 	tasks           *projectTaskSet // 全部已添加任务的输入事实；空集合表示未添加任务
 }
 
@@ -707,7 +720,7 @@ func (t *projectApprovalDraftTranslator) subscribe(bus *event.EventBus) {
 		// revision 或新建实例；drafts 为空表示纯正文回答。
 		var drafts []*ProjectApprovalDraft
 		if len(problems) == 0 {
-			drafts = assembleProjectApprovalDrafts(result.Drafts, t.deps.tasks, t.deps.generatedItems, t.deps.generatedSingle)
+			drafts = assembleProjectApprovalDrafts(result.Drafts, t.deps.tasks, t.deps.generatedItems, t.deps.pageItem)
 		}
 
 		// 落库助手消息只存正文纯文本：envelope JSON 仅在事件里交付（同签核

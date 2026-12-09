@@ -403,7 +403,7 @@ func TestRepairDeletedPreviousAction(t *testing.T) {
 }
 
 // TestBuildGeneratedDeliverables 验证产出资料转行：数组元素映射、无 id 跳过、
-// 单对象兼容、singleData 当前单、raw 原样保留。
+// 单对象兼容、singleData 当前单、raw 统一为额外资讯包装形态。
 func TestBuildGeneratedDeliverables(t *testing.T) {
 	items := json.RawMessage(`[
 		{"id": "ITM1", "label": "需求规格说明书", "itemType": "Document", "itemTypeId": "IT_DOC", "raw_extra": 1},
@@ -430,14 +430,34 @@ func TestBuildGeneratedDeliverables(t *testing.T) {
 	if r0["action"] != "add" || r0["id"] != "" || r0["clientId"] == "" || r0["ownerIdentityId"] != "OWNER1" {
 		t.Fatalf("row0 行身份 = %v, want add/空id/唯一clientId/OWNER1", r0)
 	}
-	if _, ok := r0["raw"].(map[string]interface{}); !ok {
-		t.Fatalf("row0 raw 应原样保留对象，got %v", r0["raw"])
+	raw0, ok := r0["raw"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("row0 raw 应为包装对象，got %v", r0["raw"])
+	}
+	if raw0["label"] != "需求规格说明书" || raw0["itemId"] != "ITM1" ||
+		raw0["itemTypeId"] != "IT_DOC" || raw0["itemTypeName"] != "Document" {
+		t.Fatalf("row0 raw 包装字段错误：%v", raw0)
+	}
+	inner0, ok := raw0["itemData"].(map[string]interface{})
+	if !ok || inner0["id"] != "ITM1" || inner0["raw_extra"] != float64(1) {
+		t.Fatalf("row0 raw.itemData 应为原始记录：%v", raw0["itemData"])
 	}
 	if checks[1]["relatedId"] != "ITM2" {
 		t.Fatalf("row1 对象引用 id 未解析：%v", checks[1])
 	}
 	if checks[2]["relatedId"] != "ITM9" || checks[2]["name"] != "当前单文档" {
 		t.Fatalf("row2 singleData 当前单映射错误：%v", checks[2])
+	}
+	raw2, ok := checks[2]["raw"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("row2 raw 应为包装对象：%v", checks[2]["raw"])
+	}
+	if raw2["itemId"] != "ITM9" || raw2["label"] != "当前单文档" {
+		t.Fatalf("row2 raw 包装字段错误：%v", raw2)
+	}
+	inner2, ok := raw2["itemData"].(map[string]interface{})
+	if !ok || inner2["@aras.id"] != "ITM9" {
+		t.Fatalf("row2 raw.itemData 应为当前单原始记录：%v", raw2["itemData"])
 	}
 }
 
@@ -511,5 +531,8 @@ func TestBuildGeneratedDeliverablesWrapperShape(t *testing.T) {
 	}
 	if _, ok := raw["itemData"]; !ok {
 		t.Fatalf("raw 应包含 itemData 原始对象：%v", raw)
+	}
+	if raw["itemTypeName"] != "link_ItemTags" {
+		t.Fatalf("已是包装的来源应原样保留（itemTypeName 不被改写）：%v", raw)
 	}
 }
