@@ -105,6 +105,7 @@ previousAction 只有工作记录与工作说明两个区块携带（工作任�
    - 未改动的行逐字段照抄基线，含 action 原值与 properties（空对象 {} 也要保留），不能漏字段；已删除的行原样保留（用户在前端恢复后再编辑）。
 4. 工作说明（comments）——每行都必须传 action 与 properties：action 未修改为 ""、修改已有行为 "update"、删除已有行为 "delete"、新增行为 "add"；properties 传该行扩展属性，没有扩展值时传 {}。行身份与增删改规则与工作记录完全一致（新增 id 为 ""、clientId 由你生成；编辑已有行 "update"、编辑新行保持 "add"；删除已有行整行复制 + "delete" + previousAction 必带，取删除前 action 原值，"" 也照写；基线已待删除行整行原样回传；删除新行直接移除）。新增/修改时日期（date，YYYY-MM-DD）与内容（text）必填。工作说明应区分实际工作内容与 AI 对话分析，不能把分析结论写成用户已实际执行的工作，也不能编造未发生的工作事实；可以依据用户给出的明确事实拟写允许的说明内容。
 5. 工作产出（deliverables）：永远不输出该区块。首次生成从 currentForm 保留，继续对话从本轮最新 editing.form 保留；action 与 properties 均按请求原样回传（增删标记由前端维护，原行有该字段就保留，包括空对象 {}）；不得根据旧详情恢复用户已删除的关联，或遗漏用户刚在前端选取的新物件。数据框内出现平铺 additionalItems 时，后端会把数据框内 additionalItems 自动生成为产出行候选（id 为空、action 为 add、clientId 后端生成、raw 统一为额外资讯包装结构 label/itemId/itemData/itemTypeId/itemTypeName，itemData 保留原始记录），追加在基线产出行之后；attachments/images 仅作本任务交付物元数据。本轮出现 pageItem 时（singleData 当前单，或用户明确要求把当前页面/当前记录作为工作产出或交付物），后端同样按既有产出行格式把 start itemData 快照里的页面记录生成为候选行并追加。三个平铺字段都未出现时，projectTask_itemData 场景按旧规则使用顶层 AdditionalItems 与 singleData 当前单，projectApproval / 项目任务页面保持前端维护；只出现 attachments/images 时不生成产出行。你不需要也不允许在 form 里输出这些行，但要在正文说明里提示用户「本轮回报任务交付物已作为工作产出候选加入草案，请在前端确认」。
+   - 产出行由后端按 relatedId 去重：用户要求添加的物件如果已经在基线 deliverables 中，不会新增重复行。此时正文只说明「该物件已在草案中，不重复新增」，不要提示用户删除重复行；本轮 drafts 可以为空（后端会把已有 editing 草案原样回显），不要因为重复而拒绝返回草案。
 
 【生成草案的标准步骤】
 1. 读取 approvalDrafts 状态：reported/completed/cancelled 结束对应笔的旧草案（即使该任务仍在索引中也不恢复旧实例），一笔结束不影响其他笔；editing 的 form 是该笔本轮人工修改的完整事实，不能用你上一轮的输出覆盖它。

@@ -317,15 +317,67 @@ func assembleProjectApprovalDraft(modelDraft projectApprovalModelDraft, task *pr
 // 要求作为工作产出的页面记录）。
 func assembleProjectApprovalDrafts(modelDrafts []projectApprovalModelDraft, tasks *projectTaskSet, additionalItems, pageItem json.RawMessage) []*ProjectApprovalDraft {
 	drafts := make([]*ProjectApprovalDraft, 0, len(modelDrafts))
+	covered := make(map[projectTaskKey]struct{}, len(modelDrafts))
 	for _, md := range modelDrafts {
 		task := tasks.lookup(md.ActivityID, md.ReporterIdentityID)
 		if task == nil {
 			continue
 		}
+		covered[projectTaskKey{
+			activityID:         task.binding.ActivityID,
+			reporterIdentityID: task.binding.ReporterIdentityID,
+		}] = struct{}{}
 		generated := buildGeneratedDeliverables(additionalItems, pageItem, task.binding.ReporterIdentityID)
 		drafts = append(drafts, assembleProjectApprovalDraft(md, task, generated))
 	}
+	// 模型输出 drafts 为空（纯正文回答或重复提示）或只覆盖部分任务时，
+	// 本轮未被改写的 editing 草案仍要回显：前端依赖 project_approval_draft
+	// 保留/刷新草案卡，不能因为没有字段变更就返回空数组。
+	if tasks != nil {
+		for _, task := range tasks.tasks {
+			if task == nil || task.inputDraft == nil {
+				continue
+			}
+			key := projectTaskKey{
+				activityID:         task.binding.ActivityID,
+				reporterIdentityID: task.binding.ReporterIdentityID,
+			}
+			if _, ok := covered[key]; ok {
+				continue
+			}
+			if d := echoProjectApprovalInputDraft(task); d != nil {
+				drafts = append(drafts, d)
+			}
+		}
+	}
 	return drafts
+}
+
+// echoProjectApprovalInputDraft 原样回显一份本轮未被模型改写的 editing 草案。
+// draftId/revision 保持前端回传值：本轮没有字段变更，不应制造新版本；
+// 缺失时按新草案兜底，避免前端拿到空 draftId。表单优先使用 editing 草案
+// 的完整 form，缺失时回退该笔的输入基线（currentForm）。
+func echoProjectApprovalInputDraft(task *projectTaskContext) *ProjectApprovalDraft {
+	if task == nil || task.inputDraft == nil {
+		return nil
+	}
+	form := task.inputDraft.Form
+	if form == nil {
+		form = projectTaskInputForm(task)
+	}
+	if form == nil {
+		return nil
+	}
+	d := *task.inputDraft
+	if d.DraftID == "" {
+		d.DraftID = uuid.NewString()
+	}
+	if d.Revision <= 0 {
+		d.Revision = 1
+	}
+	d.Status = ProjectApprovalStatusEditing
+	d.Form = form.normalize()
+	return &d
 }
 
 // handleProjectApprovalMessage 处理项目任务汇报意图的消息：同步动态字段、
@@ -717,7 +769,8 @@ func (t *projectApprovalDraftTranslator) subscribe(bus *event.EventBus) {
 
 		// 组装草案：绑定/状态/版本由代码决定，每份草案按活动+回报人匹配自己
 		// 任务的输入基线（未提及区块保留、已提及区块转化），沿用 draftId 递增
-		// revision 或新建实例；drafts 为空表示纯正文回答。
+		// revision 或新建实例；模型输出 drafts 为空时回显本轮已有的 editing
+		// 草案（纯正文回答/重复提示不得让前端丢失草案卡）。
 		var drafts []*ProjectApprovalDraft
 		if len(problems) == 0 {
 			drafts = assembleProjectApprovalDrafts(result.Drafts, t.deps.tasks, t.deps.generatedItems, t.deps.pageItem)
