@@ -343,6 +343,74 @@ func buildSearchPrompt(
 	return sb.String()
 }
 
+// searchTurnKind 是一轮搜索任务最终的完结方式，由 classifySearchTurn 根据
+// 模型输出判定。
+type searchTurnKind int
+
+const (
+	// searchTurnExecutable：本轮是可直接执行的搜索草稿，以 search_draft 事件
+	// 结束。「清空 / 刷新筛选」这类 filters 为空的结果也属于可执行草稿。
+	searchTurnExecutable searchTurnKind = iota
+	// searchTurnNeedConfirm：模型判定需要用户确认或补充信息后才能生成条件
+	// （找不到对应字段、需求不明确、操作符不支持等）。本轮没有可执行条件，
+	// 以正文完结（answer_chunk + answer_done），不发出 search_draft。
+	searchTurnNeedConfirm
+	// searchTurnUndeclared：模型既没有写 needUserConfirm，也没有给出任何
+	// 条件，无法判断是「追问」还是「清空筛选」，需要回炉让模型表态。
+	searchTurnUndeclared
+)
+
+// classifySearchTurn 判定一轮搜索任务该如何结束。
+//
+// 为什么需要这个判定：search agent 在需求不充分时会输出一段追问（例如
+// 「"共用图"在当前可查询字段中找不到对应字段，请确认」），但输出仍是
+// search_draft 的形态——conditions 缺失、searchBody.filters 为空数组。前端
+// 只认事件类型：收到 search_draft 就把它当可执行草稿去校验字段与
+// ItemType，空草稿校验不过，用户看到的是「Invalid search draft or
+// mismatched ItemType」，而不是模型那句追问。
+//
+// 因此「是不是可执行草稿」不能靠事件形态判断，而要由模型明确表态：
+//   - needUserConfirm=true 或 error 非空 → 需要用户确认，走正文；
+//   - 否则只要给出了条件（conditions 或 filters 任一非空）→ 可执行；
+//   - 两者都不成立 → 未表态（searchTurnUndeclared），调用方回炉一次。
+//
+// 这里刻意不在后端解析用户原话（例如出现「清空」就当作清空筛选）：
+// 用户的措辞和真实意图之间的关系是模型该做的业务判断，后端用关键词
+// 去猜，迟早会把「把名称全部清空的零件找出来」这类句子判错。
+func classifySearchTurn(result *AISearchResult) searchTurnKind {
+	if result == nil {
+		return searchTurnUndeclared
+	}
+	if (result.NeedUserConfirm != nil && *result.NeedUserConfirm) || strings.TrimSpace(result.Error) != "" {
+		return searchTurnNeedConfirm
+	}
+	// 模型显式写了 needUserConfirm=false：它已确认本轮可执行，空 filters
+	// 就是用户要的结果（清空 / 刷新 / 查看全部），不必再看有没有条件。
+	if result.NeedUserConfirm != nil {
+		return searchTurnExecutable
+	}
+	if len(result.Conditions) > 0 || searchBodyHasFilters(result.SearchBody) {
+		return searchTurnExecutable
+	}
+	return searchTurnUndeclared
+}
+
+// searchBodyHasFilters 报告草稿是否带有筛选条件。searchBody 缺失、不是
+// 合法 JSON 或没有 filters 字段时都视为「没有条件」：这些形态同样区分不了
+// 追问与清空筛选，应交由 classifySearchTurn 判为未表态。
+func searchBodyHasFilters(searchBody json.RawMessage) bool {
+	if len(searchBody) == 0 {
+		return false
+	}
+	var body struct {
+		Filters []json.RawMessage `json:"filters"`
+	}
+	if err := json.Unmarshal(searchBody, &body); err != nil {
+		return false
+	}
+	return len(body.Filters) > 0
+}
+
 // parseSearchResult 提取并解析模型输出的 JSON。
 func parseSearchResult(content string) (*AISearchResult, error) {
 	jsonStr := extractJSONObject(content)

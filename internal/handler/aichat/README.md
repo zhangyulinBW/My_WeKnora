@@ -80,6 +80,36 @@ handleMessage
 否则回退 `normal` 流式问答。例如 `singleData` 场景（答案就在 `itemdata` 里）会回退 normal，
 由 Agent 直接基于数据流式回答。
 
+### 需要用户确认的轮次（needUserConfirm）
+
+搜索流程的终止事件由模型输出里的 `needUserConfirm` 布尔标记决定（`search.go` 的
+`classifySearchTurn`）：
+
+| 模型输出 | 本轮结束方式 |
+|---|---|
+| `needUserConfirm: true`（或带 `error`） | 正文完结：`answer_chunk`（追问）→ `answer_done` → `suggestions` |
+| `needUserConfirm: false`，或给出了条件 | 照常硬校验后发 `search_draft`（空 `filters` 的清空/刷新草稿也在此列） |
+| 两者都没有（未表态） | 回炉一次让模型补标记，再按重试结果处理 |
+
+- **为什么不用 `search_draft`**：需求不充分时模型输出的是一段追问（找不到字段、意图
+  不明确），没有任何可执行条件。前端只认事件类型，收到 `search_draft` 就当可执行草稿
+  去校验，空草稿必然报错（`Invalid search draft or mismatched ItemType`），用户看不到
+  模型的追问。改走正文后与普通问答一致，用户直接回复即可继续。
+- **为什么由模型表态**：追问和「清空筛选」的输出形态完全一样（`conditions` 为空、
+  `filters` 为空），后端无法从结构上区分；也不在后端解析用户原话做关键词判断，
+  那等于替模型猜测意图。
+- **纠正重试**：模型漏写标记且没有条件时，带上原输出回炉一次
+  （`repairNeedUserConfirmInstruction`），让它二选一并写上标记。重试后仍未表态则按
+  可执行草稿处理（尊重模型两次一致的结果），重试不可用或重试输出缺 `message` 时保留
+  原输出。
+- **落库**：追问轮的助手消息 `Content` 存追问正文（与 normal 流一致，历史回放为普通
+  文字消息），不写 `ai_chat_payload`；可执行草稿仍存草稿 JSON 并写载荷。
+- **与 `need_clarification` 的区别**：`need_clarification` 用于模型给出了条件但硬校验
+  不通过（字段/操作符/枚举值不合法），事件带 `unmatchedConditions`，不并入正文完结。
+- search agent 的系统提示词（`ai_chat.search_agent_id` 指向的数据库智能体）须约定
+  每次输出都带 `needUserConfirm`：可执行草稿为 `false`，需要用户确认或澄清
+  （含 `noFieldMatch` / `needClarification` / `unsupported`）为 `true` 且不附带条件。
+
 ### 带附件 / 图片的搜索条件生成
 
 附件与图片可以作为条件生成的分析来源（从内容中分析出条件，而不是只看用户文字）：

@@ -188,6 +188,23 @@ type AISearchResult struct {
 	Message    string          `json:"message,omitempty"`
 	Conditions []AICondition   `json:"conditions"`
 	SearchBody json.RawMessage `json:"searchBody"`
+	// NeedUserConfirm 是模型对本轮「如何结束」的表态，取自输出 JSON 的同名
+	// 布尔字段：
+	//   - true ：需要用户确认或补充信息后才能生成条件。此时 message 是给
+	//            用户的追问，本轮没有任何可执行的条件，流程以正文完结
+	//            （answer_chunk + answer_done），不发出 search_draft。
+	//   - false：本轮是可直接执行的草稿。即使用户要求「清空 / 刷新筛选」而
+	//            filters 为空，也是可执行结果，仍按 search_draft 下发。
+	//
+	// 用指针区分「模型显式写了 false」和「模型根本没写这个字段」。后者无法
+	// 区分追问与清空筛选，需要回炉让模型表态，见 classifySearchTurn。
+	NeedUserConfirm *bool `json:"needUserConfirm,omitempty"`
+	// Error 是提示词里早已约定的失败类别（noFieldMatch / needClarification /
+	// unsupported）。这三类的共同点都是「本轮给不出可执行条件、需要用户
+	// 确认或调整」，语义上等同 NeedUserConfirm=true：旧版提示词没有
+	// needUserConfirm 字段，模型按旧格式输出时只带 error，这里一并识别，
+	// 不必再花一次纠正重试。
+	Error string `json:"error,omitempty"`
 }
 
 // AIEvent is the SSE event payload emitted by this endpoint. Fields are
