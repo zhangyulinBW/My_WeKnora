@@ -42,9 +42,9 @@ const prettyJson = computed(() => {
 }
 
 .ai-payload-panel__box {
-  border: 1px solid var(--td-component-stroke, #e7e7e7);
-  border-radius: 8px;
-  background: var(--td-bg-color-secondarycontainer, #f8f9fa);
+  border: 1px solid var(--td-component-stroke);
+  border-radius: var(--app-radius-md);
+  background: var(--td-bg-color-secondarycontainer);
   overflow: hidden;
 }
 
@@ -55,8 +55,8 @@ const prettyJson = computed(() => {
   padding: 6px 10px;
   cursor: pointer;
   user-select: none;
-  color: var(--td-text-color-secondary, #666);
-  font-size: 12px;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
   list-style: none;
 }
 
@@ -66,8 +66,8 @@ const prettyJson = computed(() => {
 
 .ai-payload-panel__summary::before {
   content: '▸';
-  font-size: 10px;
-  transition: transform 0.15s ease;
+  font-size: var(--app-text-2xs);
+  transition: transform var(--app-motion-fast) ease;
 }
 
 .ai-payload-panel__box[open] .ai-payload-panel__summary::before {
@@ -76,23 +76,23 @@ const prettyJson = computed(() => {
 
 .ai-payload-panel__tag {
   padding: 0 6px;
-  border-radius: 4px;
-  background: var(--td-brand-color-light, #f2f7ff);
-  color: var(--td-brand-color, #0052d9);
+  border-radius: var(--app-radius-xs);
+  background: var(--td-brand-color-light);
+  color: var(--td-brand-color);
   font-family: monospace;
-  font-size: 11px;
+  font-size: var(--app-text-xs);
 }
 
 .ai-payload-panel__pre {
   margin: 0;
   padding: 8px 12px;
-  border-top: 1px solid var(--td-component-stroke, #e7e7e7);
+  border-top: 1px solid var(--td-component-stroke);
   max-height: 320px;
   overflow: auto;
-  font-size: 12px;
+  font-size: var(--app-text-sm);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-all;
-  color: var(--td-text-color-primary, #333);
+  color: var(--td-text-color-primary);
 }
 </style>

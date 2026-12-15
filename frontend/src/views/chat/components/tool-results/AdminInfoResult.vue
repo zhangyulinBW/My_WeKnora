@@ -65,20 +65,20 @@ const detailHtml = computed(() => {
 
 .admin-info-title {
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--app-text-md);
 }
 
 .admin-info-badge {
-  font-size: 11px;
+  font-size: var(--app-text-xs);
   line-height: 1;
   padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--td-brand-color-light, #e8f3ff);
-  color: var(--td-brand-color, #0052d9);
+  border-radius: var(--app-radius-pill);
+  background: var(--td-brand-color-light);
+  color: var(--td-brand-color);
 }
 
 .admin-info-detail {
-  font-size: 13px;
+  font-size: var(--app-text-md);
   line-height: 1.6;
   word-break: break-word;
 }
@@ -86,14 +86,14 @@ const detailHtml = computed(() => {
 .admin-info-detail :deep(pre) {
   margin: 6px 0;
   padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--td-gray-color-1, #f2f2f2);
+  border-radius: var(--app-radius-sm);
+  background: var(--td-gray-color-1);
   overflow-x: auto;
 }
 
 .admin-info-detail :deep(code) {
-  font-family: var(--td-font-family-monospace, monospace);
-  font-size: 12px;
+  font-family: var(--td-font-family-mono);
+  font-size: var(--app-text-sm);
 }
 
 .admin-info-detail :deep(ul),

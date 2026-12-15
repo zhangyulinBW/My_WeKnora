@@ -36,8 +36,9 @@ var contextCloneAcrossDetach = map[ContextKey]bool{
 	PrincipalContextKey:        true,
 	// How the principal was authenticated. Background work that creates a
 	// session (SSE clone) must stamp the same source the request had.
-	PrincipalAuthSourceContextKey: true,
-	SystemAdminContextKey:         true,
+	PrincipalAuthSourceContextKey:    true,
+	SystemAdminContextKey:            true,
+	SystemAdminBuiltinOnlyContextKey: true,
 	// The conversation owner may differ from the principal (an API key acting
 	// for an end user named by X-External-User-ID). Detached work that writes
 	// messages or creates a session must keep that owner; losing it would file
@@ -70,10 +71,11 @@ var contextCloneAcrossDetach = map[ContextKey]bool{
 	// Dropping it would make detached QA work wait on its own turn.
 	SandboxAdmissionExemptContextKey: true,
 
-	// Embed callers: the anonymous visitor id isolates embed OAuth, so losing
-	// it would merge visitors together.
-	EmbedQueryContextKey:   true,
-	EmbedVisitorContextKey: true,
+	// Embed callers: the visitor id isolates embed OAuth and bound visitor
+	// session ownership, so losing either would merge visitors together.
+	EmbedQueryContextKey:        true,
+	EmbedVisitorContextKey:      true,
+	EmbedBoundVisitorContextKey: true,
 
 	// Diagnostics and presentation that background work is expected to keep.
 	// The Langfuse trace in particular must stay alive so the LLM / embedder /
