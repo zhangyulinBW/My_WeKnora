@@ -423,7 +423,7 @@ func (t *projectTaskSelectionTranslator) subscribe(bus *event.EventBus) {
 
 		// 与签核任务筛选一致：基于会话数据与本轮正文生成本轮推荐问题。
 		var suggestions []AISuggestionItem
-		if recommendAgent, rerr := t.h.resolveRecommendAgent(ctx); rerr == nil {
+		if recommendAgent, rerr := t.h.recommendAgentFor(ctx, t.req); rerr == nil {
 			conversation := t.deps.message
 			if strings.TrimSpace(result.Message) != "" {
 				conversation += "\n\n" + result.Message

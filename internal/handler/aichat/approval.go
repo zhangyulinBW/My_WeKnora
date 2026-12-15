@@ -185,6 +185,8 @@ func (h *AIChatHandler) handleApprovalMessage(
 		h.writeEvent(c, h.errorEvent(req, err.Error(), AIErrorCodeApprovalDraft))
 		return
 	}
+	// 请求体指定了 model_id 时，签审草案也用它；未指定时沿用下面的优先级。
+	approvalAgent = h.applyRequestModel(ctx, req, approvalAgent)
 
 	session, err := h.getOrCreateSession(ctx, req.ConversationID, tenantID)
 	if err != nil || session == nil {
@@ -536,7 +538,7 @@ func (t *approvalDraftTranslator) subscribe(bus *event.EventBus) {
 
 		// 与搜索草稿一致：基于会话数据与本轮正文生成本轮推荐问题，随事件返回。
 		var suggestions []AISuggestionItem
-		if recommendAgent, rerr := t.h.resolveRecommendAgent(ctx); rerr == nil {
+		if recommendAgent, rerr := t.h.recommendAgentFor(ctx, t.req); rerr == nil {
 			if s, serr := t.h.generateRecommendQuestions(ctx, recommendAgent, t.deps.page, nil, nil, t.deps.itemData, t.deps.additionalItems, result.Message); serr == nil {
 				suggestions = s
 			}

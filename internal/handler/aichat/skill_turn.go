@@ -253,7 +253,7 @@ func (t *skillStreamTranslator) subscribe(bus *event.EventBus) {
 				}
 			}()
 		}
-		if recommendAgent, rerr := t.h.resolveRecommendAgent(ctx); rerr == nil {
+		if recommendAgent, rerr := t.h.recommendAgentFor(ctx, t.req); rerr == nil {
 			conversation := t.req.Message
 			if final != "" {
 				conversation += "\n\n" + final

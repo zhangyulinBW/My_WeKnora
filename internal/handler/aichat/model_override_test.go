@@ -114,3 +114,65 @@ func TestApplyModelOverride(t *testing.T) {
 		}
 	})
 }
+
+// 专用环节（推荐问题、意图识别、条件生成、签审草案等）只认请求体 model_id：
+// 带了就换，没带或不可用时保持智能体自身模型，不套用 ai_chat.model_id 配置。
+func TestApplyRequestModel(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("request model_id clones agent with new ModelID", func(t *testing.T) {
+		h := newTestHandler("config-model")
+		agent := testAgent("agent-model")
+		got := h.applyRequestModel(ctx, &AIChatRequest{ModelID: testChatModelID}, agent)
+		if got == agent {
+			t.Fatal("expected a clone, got the original pointer")
+		}
+		if got.Config.ModelID != testChatModelID {
+			t.Fatalf("expected ModelID %q, got %q", testChatModelID, got.Config.ModelID)
+		}
+		if agent.Config.ModelID != "agent-model" {
+			t.Fatalf("original agent ModelID mutated to %q", agent.Config.ModelID)
+		}
+	})
+
+	t.Run("no request model_id keeps agent model even with config override", func(t *testing.T) {
+		h := newTestHandler("config-model")
+		agent := testAgent("agent-model")
+		if got := h.applyRequestModel(ctx, &AIChatRequest{}, agent); got != agent {
+			t.Fatal("expected original pointer when the request names no model")
+		}
+	})
+
+	t.Run("nil request keeps agent", func(t *testing.T) {
+		h := newTestHandler("config-model")
+		agent := testAgent("agent-model")
+		if got := h.applyRequestModel(ctx, nil, agent); got != agent {
+			t.Fatal("expected original pointer for a nil request")
+		}
+	})
+
+	t.Run("unusable request model_id keeps agent model", func(t *testing.T) {
+		h := newTestHandler("config-model")
+		agent := testAgent("agent-model")
+		for _, mid := range []string{testEmbeddingModel, "does-not-exist"} {
+			if got := h.applyRequestModel(ctx, &AIChatRequest{ModelID: mid}, agent); got != agent {
+				t.Fatalf("model_id %q: expected original pointer, got a clone with ModelID %q", mid, got.Config.ModelID)
+			}
+		}
+	})
+
+	t.Run("same model as the agent returns original pointer", func(t *testing.T) {
+		h := newTestHandler("")
+		agent := testAgent(testChatModelID)
+		if got := h.applyRequestModel(ctx, &AIChatRequest{ModelID: testChatModelID}, agent); got != agent {
+			t.Fatal("expected original pointer when the request model equals the agent model")
+		}
+	})
+
+	t.Run("nil agent stays nil", func(t *testing.T) {
+		h := newTestHandler("")
+		if got := h.applyRequestModel(ctx, &AIChatRequest{ModelID: testChatModelID}, nil); got != nil {
+			t.Fatalf("expected nil, got %+v", got)
+		}
+	})
+}

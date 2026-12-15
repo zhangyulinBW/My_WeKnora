@@ -164,6 +164,8 @@ func (h *AIChatHandler) generateAndEmitSearchDraft(
 		h.writeEvent(c, h.errorEvent(req, err.Error()))
 		return
 	}
+	// 请求体指定了 model_id 时，条件生成也用它；未指定时沿用下面的优先级。
+	searchAgent = h.applyRequestModel(ctx, req, searchAgent)
 	// 与 normal 流不同，这里优先使用 search agent 自己配置的模型：
 	// search agent 是专门为条件生成调校的（模型/温度/预算），ai_chat.model_id
 	// 的全局覆盖只在该智能体未声明模型时兜底（经 QARequest.SummaryModelID）。

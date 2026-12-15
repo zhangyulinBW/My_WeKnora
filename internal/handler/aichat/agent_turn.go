@@ -530,7 +530,7 @@ func (t *aiStreamTranslator) subscribe(bus *event.EventBus) {
 
 		// 在 normal 对话流末尾追加推荐问题：基于会话基础数据与当前对话生成候选问题。
 		// 使用回填后的 req（含 start 基础数据），以便推荐智能体获得完整上下文。
-		if recommendAgent, rerr := t.h.resolveRecommendAgent(ctx); rerr == nil {
+		if recommendAgent, rerr := t.h.recommendAgentFor(ctx, t.req); rerr == nil {
 			conversation := t.req.Message
 			if final != "" {
 				conversation += "\n\n" + final

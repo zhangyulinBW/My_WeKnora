@@ -182,7 +182,7 @@ func (t *searchDraftTranslator) subscribe(bus *event.EventBus) {
 
 		// 同时基于会话数据和查询生成推荐问题。
 		var suggestions []AISuggestionItem
-		if recommendAgent, rerr := t.h.resolveRecommendAgent(ctx); rerr == nil {
+		if recommendAgent, rerr := t.h.recommendAgentFor(ctx, t.req); rerr == nil {
 			if s, serr := t.h.generateRecommendQuestions(ctx, recommendAgent, t.deps.page, t.deps.searchFields, t.deps.searchBody, t.deps.itemData, t.deps.additionalItems, t.deps.message); serr == nil {
 				suggestions = s
 			}

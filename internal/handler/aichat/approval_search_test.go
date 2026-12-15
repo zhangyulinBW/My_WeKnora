@@ -264,6 +264,7 @@ func TestClassifyIntentMapsApprovalSearch(t *testing.T) {
 		"帮我找出所有ECO任务",
 		&AIPageContext{PageType: PageTypeProcessApproval},
 		nil,
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("classifyIntent: %v", err)

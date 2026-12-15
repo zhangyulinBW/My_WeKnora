@@ -55,7 +55,7 @@ func (h *AIChatHandler) handleStart(
 	// 携带时同样落库，后续省略字段的请求据此沿用。
 	h.syncApprovalContext(ctx, session, req)
 
-	recommendAgent, err := h.resolveRecommendAgent(ctx)
+	recommendAgent, err := h.recommendAgentFor(ctx, req)
 	if err != nil {
 		h.writeEvent(c, h.errorEvent(req, err.Error()))
 		return

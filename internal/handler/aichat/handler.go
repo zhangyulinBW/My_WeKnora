@@ -407,23 +407,73 @@ func (h *AIChatHandler) applyModelOverride(
 	return &clone
 }
 
+// requestModelID 返回请求体指定的 model_id，前提是它是可用的 KnowledgeQA 模型；
+// 未指定或不可用时返回 ""（不可用时记日志，调用方按各自原有的优先级回退）。
+func (h *AIChatHandler) requestModelID(ctx context.Context, req *AIChatRequest) string {
+	if req == nil {
+		return ""
+	}
+	mid := strings.TrimSpace(req.ModelID)
+	if mid == "" {
+		return ""
+	}
+	if h.isKnowledgeQAModel(ctx, mid) {
+		return mid
+	}
+	logger.Warnf(ctx, "AI chat requested model_id %q is not a usable KnowledgeQA model; falling back", mid)
+	return ""
+}
+
+// applyRequestModel 返回一份应用了请求体 model_id 的智能体副本，供对话主流程
+// 之外的环节（开场与轮末的推荐问题、意图识别、条件生成、签审草案、项目任务
+// 汇报）使用：调用方既然指定了模型，这一次请求的每一处模型调用就都用它。
+//
+// 与 applyModelOverride 不同，这里不做 ai_chat.model_id 配置层的覆盖：请求未
+// 指定模型时，各专用智能体仍沿用自身的模型与回退顺序，原样返回入参指针。
+func (h *AIChatHandler) applyRequestModel(
+	ctx context.Context,
+	req *AIChatRequest,
+	agent *types.CustomAgent,
+) *types.CustomAgent {
+	if agent == nil {
+		return nil
+	}
+	mid := h.requestModelID(ctx, req)
+	if mid == "" || mid == strings.TrimSpace(agent.Config.ModelID) {
+		return agent
+	}
+	clone := *agent
+	clone.Config.ModelID = mid
+	return &clone
+}
+
+// recommendAgentFor 返回推荐智能体，并应用请求体 model_id。开场与每一轮结束时
+// 的推荐问题生成都经由它取智能体，保证同一次请求里的模型选择一致。
+func (h *AIChatHandler) recommendAgentFor(
+	ctx context.Context,
+	req *AIChatRequest,
+) (*types.CustomAgent, error) {
+	agent, err := h.resolveRecommendAgent(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.applyRequestModel(ctx, req, agent), nil
+}
+
 // resolveModelID 计算本次请求最终使用的对话模型 ID，优先级从高到低：
 //  1. 请求体 model_id——须通过 GET /api/v1/models 校验为 KnowledgeQA 类型，
 //     否则记日志并回退（前端从列表选择，非法值视为未指定，不中断请求）；
 //  2. ai_chat.model_id 配置；
 //  3. 智能体自身 model_id。
+//
+// 请求体 model_id 同时作用于对话之外的环节，见 applyRequestModel。
 func (h *AIChatHandler) resolveModelID(
 	ctx context.Context,
 	req *AIChatRequest,
 	agent *types.CustomAgent,
 ) string {
-	if req != nil {
-		if mid := strings.TrimSpace(req.ModelID); mid != "" {
-			if h.isKnowledgeQAModel(ctx, mid) {
-				return mid
-			}
-			logger.Warnf(ctx, "AI chat requested model_id %q is not a usable KnowledgeQA model; falling back", mid)
-		}
+	if mid := h.requestModelID(ctx, req); mid != "" {
+		return mid
 	}
 	if h.config != nil && h.config.AIChat != nil {
 		if mid := strings.TrimSpace(h.config.AIChat.ModelID); mid != "" {

@@ -212,7 +212,11 @@ handleMessage
   正文纯文本（防止 normal 意图模仿 JSON），search 意图的 Content 仍存 envelope JSON（refinement
   依赖）。契约违约与错误轮次不写载荷；`selectedTasks` 只含 activityId + assignmentId，回放时
   找不到对应任务需容错。载荷类型与序列化见 `types.go` 的 `AIChatEventPayload`。
-- **模型优先级**：`ai_chat.model_id`（配置）> 智能体自身 `model_id`，见 `applyModelOverride`。
+- **模型优先级**：请求体 `model_id`（须为可用的问答模型）> `ai_chat.model_id`（配置）>
+  智能体自身 `model_id`，见 `applyModelOverride`。请求体 `model_id` 作用于本次请求的全部
+  模型调用：除对话外，开场与每轮结束时的推荐问题、意图识别、搜索条件生成、签审草案、
+  项目任务汇报在请求带 `model_id` 时也用它（见 `applyRequestModel`）；未带时这些环节仍
+  各用专用智能体自身的模型。
 - **主智能体解析顺序**：`ai_chat.agent` 内联定义（config.yaml 直接定义，无需建库）
   → `ai_chat.agent_id`（custom_agents 表）→ 环境变量 `WEKNORA_AI_AGENT_ID`
   → 内置默认值 `defaultAIAgentID`（`handler.go`）。

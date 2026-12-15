@@ -205,7 +205,7 @@ func (h *AIChatHandler) handleMessage(
 	intent := IntentNormal
 	if !req.hasUploads || (req.Page != nil && req.Page.PageType == PageTypeProjectApproval) || rawPayloadPresent(req.ProjectTaskItemData) {
 		var err error
-		intent, err = h.classifyIntent(ctx, req.Message, req.Page, agent)
+		intent, err = h.classifyIntent(ctx, req.Message, req.Page, agent, req)
 		if err != nil {
 			logger.Warnf(ctx, "AI chat intent classification failed, defaulting to normal: %v", err)
 			intent = IntentNormal
@@ -425,8 +425,8 @@ func (h *AIChatHandler) shouldProjectApprovalSearch(ctx context.Context, req *AI
 }
 
 // classifyIntent 使用意图分析智能体的系统提示词 + 模型（来自 ai_chat.intent_agent_id）
-// 返回类型化的 Intent。若意图智能体未声明自身模型，则回退到 ai_chat.model_id，
-// 再回退到主智能体的模型。
+// 返回类型化的 Intent。模型优先级：请求体 model_id（见 applyRequestModel）>
+// 意图智能体自身模型 > ai_chat.model_id > 主智能体的模型。
 //
 // 模型输出被归一化后与已知意图比对：命中则返回对应 Intent，未命中回退 IntentNormal。
 func (h *AIChatHandler) classifyIntent(
@@ -434,11 +434,13 @@ func (h *AIChatHandler) classifyIntent(
 	message string,
 	page *AIPageContext,
 	mainAgent *types.CustomAgent,
+	req *AIChatRequest,
 ) (Intent, error) {
 	intentAgent, err := h.resolveIntentAgent(ctx)
 	if err != nil {
 		return "", err
 	}
+	intentAgent = h.applyRequestModel(ctx, req, intentAgent)
 
 	modelID := intentAgent.Config.ModelID
 	if modelID == "" && h.config != nil && h.config.AIChat != nil && h.config.AIChat.ModelID != "" {
