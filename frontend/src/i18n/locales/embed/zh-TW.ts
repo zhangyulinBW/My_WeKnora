@@ -35,6 +35,7 @@ export default {
   },
   "agentEditor": {
     "tools": {
+      "recordAdminInfo": "記錄管理員資訊",
       "wikiDeletePage": "刪除 Wiki",
       "wikiFlagIssue": "標記 Wiki 問題",
       "wikiReadIssue": "查看 Wiki 問題",

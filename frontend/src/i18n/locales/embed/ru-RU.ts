@@ -35,6 +35,7 @@ export default {
   },
   "agentEditor": {
     "tools": {
+      "recordAdminInfo": "Запись данных для админов",
       "wikiDeletePage": "Удалить Wiki",
       "wikiFlagIssue": "Отметить проблему в Wiki",
       "wikiReadIssue": "Просмотр проблемы Wiki",
